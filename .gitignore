@@ -1,0 +1,13 @@
+*.rbxl.lock
+*.rbxlx.lock
+Packages/*
+!Packages/.gitkeep
+ServerPackages/*
+!ServerPackages/.gitkeep
+DevPackages/
+sourcemap.json
+.DS_Store
+Thumbs.db
+# Milestone place snapshots are committed under snapshots/ deliberately; ignore stray place files elsewhere
+/*.rbxl
+/*.rbxlx
