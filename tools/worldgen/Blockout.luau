@@ -4,7 +4,7 @@
 -- middle yellow zone = regions 5-11, outer red zone = regions 12-15 (future). Each ring is split into equal wedges.
 -- Region 1 Enchanted Forest = inner wedge centred on +X (angle -45..45 deg).
 -- Provisional radii (studs), owner asked for a large map and a wide open hub (2026-12-18):
---   hub 0..500, inner 500..2800, middle 2800..5500, outer 5500..7800.
+--   hub 0..350, inner 350..2000, middle 2000..4000, outer 4000..5600 (owner: 2.5x was too large).
 -- Props: if ServerStorage.PropLibrary holds a Model named after a prop kind (Willow, BroadTree, RockLarge, RuneArch),
 -- clones of it are placed; otherwise a part placeholder is built. Trees get an invisible trunk-only collider (D036).
 
@@ -14,11 +14,11 @@ local ServerStorage = game:GetService("ServerStorage")
 local Terrain = workspace.Terrain
 local RNG = Random.new(1842)
 
-local HUB_R = 500
-local RIVER_IN, RIVER_OUT = 470, 530 -- the ring river IS the hub border: safe zone inside, biomes outside
-local INNER_R = 2800
-local MIDDLE_R = 5500
-local OUTER_R = 7800
+local HUB_R = 350
+local RIVER_IN, RIVER_OUT = 330, 370 -- the ring river IS the hub border: safe zone inside, biomes outside
+local INNER_R = 2000
+local MIDDLE_R = 4000
+local OUTER_R = 5600
 local FOREST_MIN_R = RIVER_OUT + 30
 Blockout.radii = { hub = HUB_R, inner = INNER_R, middle = MIDDLE_R, outer = OUTER_R }
 
@@ -27,11 +27,11 @@ local function polar(r: number, deg: number): Vector3
 	local a = math.rad(deg)
 	return Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
 end
-local LAKE = polar(1500, 22)
-local LAKE_R = 220
-local RUINS = polar(1350, -24)
-local GROVE = polar(2400, -4)
-local GROVE_R = 110
+local LAKE = polar(1050, 22)
+local LAKE_R = 160
+local RUINS = polar(950, -24)
+local GROVE = polar(1700, -4)
+local GROVE_R = 90
 local BRIDGE_X = RIVER_OUT
 
 local function placeholder(inst: Instance)
@@ -153,11 +153,10 @@ function Blockout.terrain()
 	end
 	task.wait()
 	-- Lake landmark
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -1, LAKE.Z), 2, LAKE_R + 18, Enum.Material.Sand) -- shore ring
 	Terrain:FillCylinder(CFrame.new(LAKE.X, 4, LAKE.Z), 50, LAKE_R, Enum.Material.Air)
 	Terrain:FillCylinder(CFrame.new(LAKE.X, -16, LAKE.Z), 4, LAKE_R, Enum.Material.Mud)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -1, LAKE.Z), 2, LAKE_R + 18, Enum.Material.Sand)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -4, LAKE.Z), 8, LAKE_R, Enum.Material.Water)
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water) -- surface at y=0
 	task.wait()
 	-- Worn paths: bridge -> crossroads -> lake / ruins / guardian grove
 	local function path(a: Vector3, b: Vector3)
@@ -174,7 +173,7 @@ function Blockout.terrain()
 		end
 		task.wait()
 	end
-	local cross = polar(1050, 0)
+	local cross = polar(750, 0)
 	path(Vector3.new(BRIDGE_X + 10, 0, 0), cross)
 	path(cross, LAKE + (cross - LAKE).Unit * (LAKE_R + 30))
 	path(cross, RUINS)
@@ -419,7 +418,7 @@ function Blockout.hub(world: Instance)
 		part({
 			Name = "PlotPad_" .. (i + 1),
 			Size = Vector3.new(44, 0.6, 44),
-			CFrame = CFrame.new(polar(185, a) + Vector3.new(0, 0.9, 0)) * CFrame.Angles(0, -math.rad(a), 0),
+			CFrame = CFrame.new(polar(140, a) + Vector3.new(0, 0.9, 0)) * CFrame.Angles(0, -math.rad(a), 0),
 			Color = Color3.fromRGB(120, 165, 92),
 			Material = Enum.Material.LeafyGrass,
 		}, hub)
@@ -432,7 +431,7 @@ function Blockout.hub(world: Instance)
 			Name = "Facility_" .. name,
 			Shape = Enum.PartType.Cylinder,
 			Size = Vector3.new(1, 40, 40),
-			CFrame = CFrame.new(polar(390, a) + Vector3.new(0, 1, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+			CFrame = CFrame.new(polar(260, a) + Vector3.new(0, 1, 0)) * CFrame.Angles(0, 0, math.rad(90)),
 			Color = Color3.fromRGB(205, 188, 150),
 			Material = Enum.Material.Cobblestone,
 		}, hub)
@@ -483,7 +482,7 @@ function Blockout.hub(world: Instance)
 	spawn.Name = "HubSpawn"
 	spawn.Anchored = true
 	spawn.Size = Vector3.new(16, 1, 16)
-	spawn.Position = Vector3.new(340, 1, 0)
+	spawn.Position = Vector3.new(240, 1, 0)
 	spawn.Transparency = 0.6
 	spawn.Neutral = true
 	spawn.Duration = 0
@@ -495,7 +494,7 @@ function Blockout.forest(world: Instance)
 	local forest = folder("EnchantedForest", world)
 	local props = folder("Props", forest)
 	local function nearPath(p: Vector3): boolean
-		return math.abs(p.Z) < 18 and p.X < 1080
+		return math.abs(p.Z) < 18 and p.X < 760
 	end
 	local function blocked(p: Vector3): boolean
 		return (p - LAKE).Magnitude < LAKE_R + 25
@@ -506,7 +505,7 @@ function Blockout.forest(world: Instance)
 	-- Trees: density follows grove noise; willows cluster around the lake
 	local count = 0
 	for _ = 1, 20000 do
-		if count >= 1400 then
+		if count >= 800 then
 			break
 		end
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
@@ -537,7 +536,7 @@ function Blockout.forest(world: Instance)
 	task.wait()
 	-- Glow mushrooms (1 in 4 carries a light)
 	local shrooms = folder("Mushrooms", forest)
-	for i = 1, 900 do
+	for i = 1, 600 do
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
 		if inForestWedge(p.X, p.Z, 10) and (p - LAKE).Magnitude > LAKE_R + 5 then
 			local y = forestHeight(p.X, p.Z)
@@ -594,7 +593,7 @@ function Blockout.forest(world: Instance)
 			ruins
 		)
 	end
-	for _, pp in { polar(900, 30), polar(1900, -30), polar(2100, 25) } do
+	for _, pp in { polar(650, 30), polar(1350, -30), polar(1500, 25) } do
 		placeProp(
 			"RuneArch",
 			CFrame.new(pp.X, forestHeight(pp.X, pp.Z), pp.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
@@ -650,22 +649,22 @@ function Blockout.forest(world: Instance)
 	-- Creature spawn points (radius deg): species from the Creature Database
 	local spawns = folder("SpawnPoints", forest)
 	local plan = {
-		{ "ef_gigantic_rabbit", 900, 15 },
-		{ "ef_gigantic_rabbit", 1000, -28 },
-		{ "ef_gigantic_rabbit", 1300, 34 },
-		{ "ef_star_deer", 1250, 8 },
-		{ "ef_star_deer", 1700, -12 },
-		{ "ef_star_deer", 2000, 30 },
-		{ "ef_witch_frog", 1450, 32 },
-		{ "ef_witch_frog", 1700, 20 },
-		{ "ef_foxcat", 1900, -25 },
-		{ "ef_foxcat", 2300, 12 },
-		{ "ef_mutated_tail_squirrel", 1150, 38 },
-		{ "ef_mutated_tail_squirrel", 2200, -36 },
-		{ "ef_prancy", 1600, -38 },
-		{ "ef_prancy", 2500, 30 },
-		{ "ef_golden_barn_owl", 2550, 18 },
-		{ "ef_rune_bear", 1400, -32 },
+		{ "ef_gigantic_rabbit", 640, 15 },
+		{ "ef_gigantic_rabbit", 700, -28 },
+		{ "ef_gigantic_rabbit", 910, 34 },
+		{ "ef_star_deer", 880, 8 },
+		{ "ef_star_deer", 1190, -12 },
+		{ "ef_star_deer", 1400, 30 },
+		{ "ef_witch_frog", 1020, 32 },
+		{ "ef_witch_frog", 1190, 20 },
+		{ "ef_foxcat", 1330, -25 },
+		{ "ef_foxcat", 1610, 12 },
+		{ "ef_mutated_tail_squirrel", 800, 38 },
+		{ "ef_mutated_tail_squirrel", 1540, -36 },
+		{ "ef_prancy", 1120, -38 },
+		{ "ef_prancy", 1750, 30 },
+		{ "ef_golden_barn_owl", 1790, 18 },
+		{ "ef_rune_bear", 980, -32 },
 	}
 	for i, s in plan do
 		local p = polar(s[2] :: number, s[3] :: number)
@@ -723,9 +722,9 @@ function Blockout.mapSchema(world: Instance)
 	rays(4, HUB_R + 60, INNER_R, blue)
 	rays(7, INNER_R, MIDDLE_R, yellow)
 	rays(4, MIDDLE_R, OUTER_R, red)
-	label(polar(1700, 0), "1  Enchanted Forest", Color3.fromRGB(160, 255, 160))
+	label(polar(1200, 0), "1  Enchanted Forest", Color3.fromRGB(160, 255, 160))
 	for k = 1, 3 do
-		label(polar(1700, k * 90), `Region {k + 1} (inner)`, blue)
+		label(polar(1200, k * 90), `Region {k + 1} (inner)`, blue)
 	end
 	for k = 0, 6 do
 		label(polar((INNER_R + MIDDLE_R) / 2, -45 + (k + 0.5) * 360 / 7), `Region {k + 5} (middle)`, yellow)
