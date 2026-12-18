@@ -1,18 +1,38 @@
 --!strict
--- World blockout generator (M0/M1). Run in Studio Edit mode (command bar or MCP execute).
--- Builds PLACEHOLDER layout only: terrain shape, hub, bridge, Enchanted Forest zones, placeholder props,
--- spawn markers. Every generated instance carries Attribute Placeholder=true so it can be found and replaced.
--- Layout (studs): Home Tree hub at origin, river ring r=120..140, hub island r=200.
--- World map schema (Game Design Bible): a circle. Hub (Mother Tree) at centre; inner blue zone = regions 1-4,
--- middle yellow zone = regions 5-11, outer red zone = regions 12-15 (future). Each zone ring is split into
--- equal wedges. Region 1 Enchanted Forest = inner wedge centred on +X (angle -45..45 deg).
--- Provisional radii (studs): hub 200, inner zone 200..1150, middle zone 1150..2300, outer 2300..3200.
--- Re-running deletes Workspace.World and regenerates terrain in the region.
+-- World blockout generator. Run in Studio Edit mode. Builds Workspace.World + terrain.
+-- World map schema (Game Design Bible): one circle. Mother Tree hub at the centre; inner blue zone = regions 1-4,
+-- middle yellow zone = regions 5-11, outer red zone = regions 12-15 (future). Each ring is split into equal wedges.
+-- Region 1 Enchanted Forest = inner wedge centred on +X (angle -45..45 deg).
+-- Provisional radii (studs), owner asked for a large map and a wide open hub (2026-12-18):
+--   hub 0..500, inner 500..2800, middle 2800..5500, outer 5500..7800.
+-- Props: if ServerStorage.PropLibrary holds a Model named after a prop kind (Willow, BroadTree, RockLarge, RuneArch),
+-- clones of it are placed; otherwise a part placeholder is built. Trees get an invisible trunk-only collider (D036).
 
 local Blockout = {}
 
+local ServerStorage = game:GetService("ServerStorage")
 local Terrain = workspace.Terrain
-local RNG = Random.new(1842) -- fixed seed: same layout every run
+local RNG = Random.new(1842)
+
+local HUB_R = 500
+local RIVER_IN, RIVER_OUT = 470, 530 -- the ring river IS the hub border: safe zone inside, biomes outside
+local INNER_R = 2800
+local MIDDLE_R = 5500
+local OUTER_R = 7800
+local FOREST_MIN_R = RIVER_OUT + 30
+Blockout.radii = { hub = HUB_R, inner = INNER_R, middle = MIDDLE_R, outer = OUTER_R }
+
+-- Subregions of the Enchanted Forest (polar: radius, degrees)
+local function polar(r: number, deg: number): Vector3
+	local a = math.rad(deg)
+	return Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
+end
+local LAKE = polar(1500, 22)
+local LAKE_R = 220
+local RUINS = polar(1350, -24)
+local GROVE = polar(2400, -4)
+local GROVE_R = 110
+local BRIDGE_X = RIVER_OUT
 
 local function placeholder(inst: Instance)
 	inst:SetAttribute("Placeholder", true)
@@ -39,347 +59,431 @@ local function folder(name: string, parent: Instance): Folder
 	return f
 end
 
--- Ground height of the Enchanted Forest at (x, z): gentle hills only (GDD: small hills, little elevation).
-local HUB_R = 200
-local INNER_R = 1150
-Blockout.HUB_R = HUB_R
-Blockout.INNER_R = INNER_R
-
--- Inside the Enchanted Forest wedge (region 1), with a margin from the wedge edges.
 local function inForestWedge(x: number, z: number, margin: number): boolean
 	local r = math.sqrt(x * x + z * z)
-	if r < HUB_R + 60 + margin or r > INNER_R - margin then
+	if r < FOREST_MIN_R + margin or r > INNER_R - margin then
 		return false
 	end
-	local ang = math.deg(math.atan2(z, x))
-	return math.abs(ang) < 45 - math.deg(margin / r)
+	return math.abs(math.deg(math.atan2(z, x))) < 45 - math.deg(margin / r)
 end
 Blockout.inForestWedge = inForestWedge
 
+-- Gentle hills only (GDD: small hills/groves, minimal elevation)
 local function forestHeight(x: number, z: number): number
-	local n = math.noise(x / 180, z / 180, 0.37) * 9 + math.noise(x / 60, z / 60, 2.1) * 2.5
+	local n = math.noise(x / 420, z / 420, 0.37) * 14 + math.noise(x / 120, z / 120, 2.1) * 3
 	return math.max(n, -2)
 end
 Blockout.forestHeight = forestHeight
+
+-- Tree density 0..1: groves with clearings between them
+local function groveDensity(x: number, z: number): number
+	return math.clamp(math.noise(x / 260, z / 260, 7.7) * 1.4 + 0.45, 0, 1)
+end
 
 function Blockout.clear()
 	local old = workspace:FindFirstChild("World")
 	if old then
 		old:Destroy()
 	end
-	Terrain:FillBlock(CFrame.new(0, -10, 0), Vector3.new(2500, 120, 2500), Enum.Material.Air)
-end
-
-function Blockout.terrain()
-	-- Base ground: the hub plus the whole inner zone as one flat disc (top at y=0)
-	for i = 0, 3 do
-		local a = math.rad(i * 90)
+	for x = -INNER_R - 200, INNER_R + 200, 800 do
 		Terrain:FillBlock(
-			CFrame.new(math.cos(a) * 575, -12, math.sin(a) * 575) * CFrame.Angles(0, -a, 0),
-			Vector3.new(1150, 24, 1150),
-			Enum.Material.Grass
+			CFrame.new(x + 400, -10, 0),
+			Vector3.new(800, 140, (INNER_R + 200) * 2),
+			Enum.Material.Air
 		)
 		task.wait()
 	end
-	Terrain:FillCylinder(CFrame.new(0, -12, 0), 24, 1150, Enum.Material.Grass)
-	task.wait()
-	-- Trim to a circle: remove corners beyond the inner zone radius
-	for i = 0, 35 do
-		local a = math.rad(i * 10)
-		local p = Vector3.new(math.cos(a), 0, math.sin(a)) * (INNER_R + 600)
-		Terrain:FillBlock(
-			CFrame.lookAt(p + Vector3.new(0, -12, 0), Vector3.new(0, -12, 0)),
-			Vector3.new(420, 30, 1200),
-			Enum.Material.Air
-		)
-	end
-	task.wait()
-	-- River ring around the Mother Tree: carve channel r=120..145, fill water, restore the inner island
-	Terrain:FillCylinder(CFrame.new(0, -4, 0), 10, 145, Enum.Material.Air)
-	Terrain:FillCylinder(CFrame.new(0, -8, 0), 2, 145, Enum.Material.Mud)
-	Terrain:FillCylinder(CFrame.new(0, -4, 0), 6, 145, Enum.Material.Water)
-	Terrain:FillCylinder(CFrame.new(0, -5, 0), 10, 120, Enum.Material.Grass)
-	task.wait()
-	-- Stream between hub and forest (the forest bridge crosses it)
-	Terrain:FillBlock(CFrame.new(250, -4, 0), Vector3.new(40, 10, 420), Enum.Material.Air)
-	Terrain:FillBlock(CFrame.new(250, -8, 0), Vector3.new(40, 2, 420), Enum.Material.Mud)
-	Terrain:FillBlock(CFrame.new(250, -4, 0), Vector3.new(40, 6, 420), Enum.Material.Water)
-	task.wait()
-	-- Enchanted Forest gentle hills in 50-stud columns following forestHeight
-	local step = 50
-	for x = 250, 1150 - step, step do
-		for z = -1150, 1150 - step, step do
-			local cx, cz = x + step / 2, z + step / 2
-			if inForestWedge(cx, cz, 0) then
-				local top = forestHeight(cx, cz)
-				Terrain:FillBlock(
-					CFrame.new(cx, (top - 30) / 2, cz),
-					Vector3.new(step, top + 30, step),
-					Enum.Material.Grass
-				)
+end
+
+function Blockout.terrain()
+	-- Inner disc (hub + regions 1-4) as flat ground, built from 400-stud tiles
+	local tile = 400
+	for x = -INNER_R, INNER_R - tile, tile do
+		for z = -INNER_R, INNER_R - tile, tile do
+			local c = Vector3.new(x + tile / 2, 0, z + tile / 2)
+			if c.Magnitude < INNER_R + tile * 0.4 then
+				Terrain:FillBlock(CFrame.new(c.X, -12, c.Z), Vector3.new(tile, 24, tile), Enum.Material.Grass)
 			end
 		end
 		task.wait()
 	end
-	-- Smooth hill bumps
-	for _ = 1, 60 do
-		local x, z = RNG:NextNumber(340, 1080), RNG:NextNumber(-700, 700)
-		local r = RNG:NextNumber(30, 70)
-		if not inForestWedge(x, z, r + 20) then
-			continue
+	-- Hub: wide open meadow around the Mother Tree; the ring river at its edge is the safe-zone border
+	Terrain:FillCylinder(CFrame.new(0, -4, 0), 10, RIVER_OUT, Enum.Material.Air)
+	Terrain:FillCylinder(CFrame.new(0, -8, 0), 2, RIVER_OUT, Enum.Material.Mud)
+	Terrain:FillCylinder(CFrame.new(0, -4, 0), 6, RIVER_OUT, Enum.Material.Water)
+	Terrain:FillCylinder(CFrame.new(0, -5, 0), 10, RIVER_IN, Enum.Material.Grass)
+	task.wait()
+	-- Forest wedge: gentle height field in 50-stud columns
+	local step = 50
+	for x = FOREST_MIN_R - step, INNER_R, step do
+		for z = -INNER_R, INNER_R, step do
+			local cx, cz = x + step / 2, z + step / 2
+			if inForestWedge(cx, cz, 0) then
+				local top = forestHeight(cx, cz)
+				if top > 0.5 then
+					Terrain:FillBlock(
+						CFrame.new(cx, (top - 30) / 2, cz),
+						Vector3.new(step, top + 30, step),
+						Enum.Material.Grass
+					)
+				end
+			end
 		end
-		Terrain:FillBall(Vector3.new(x, forestHeight(x, z) - r * 0.75, z), r, Enum.Material.Grass)
+		task.wait()
+	end
+	for _ = 1, 160 do
+		local x, z = RNG:NextNumber(FOREST_MIN_R, INNER_R), RNG:NextNumber(-INNER_R, INNER_R)
+		local r = RNG:NextNumber(40, 110)
+		if inForestWedge(x, z, r + 30) and (Vector3.new(x, 0, z) - LAKE).Magnitude > LAKE_R + r + 40 then
+			Terrain:FillBall(Vector3.new(x, forestHeight(x, z) - r * 0.8, z), r, Enum.Material.Grass)
+		end
 	end
 	task.wait()
-	-- Lake (landmark) with mud bed: centre (820, 250), radius ~95
-	Terrain:FillCylinder(CFrame.new(820, 2, 250), 40, 95, Enum.Material.Air)
-	Terrain:FillCylinder(CFrame.new(820, -14, 250), 4, 95, Enum.Material.Mud)
-	Terrain:FillCylinder(CFrame.new(820, -6, 250), 12, 95, Enum.Material.Water)
+	-- Leafy grass patches inside groves for colour variation
+	for _ = 1, 400 do
+		local x, z = RNG:NextNumber(FOREST_MIN_R, INNER_R), RNG:NextNumber(-INNER_R, INNER_R)
+		if inForestWedge(x, z, 20) and groveDensity(x, z) > 0.6 then
+			Terrain:FillCylinder(
+				CFrame.new(x, forestHeight(x, z) - 1, z),
+				2,
+				RNG:NextNumber(20, 45),
+				Enum.Material.LeafyGrass
+			)
+		end
+	end
 	task.wait()
-	-- Paths (worn ground) from bridge to the three areas
+	-- Lake landmark
+	Terrain:FillCylinder(CFrame.new(LAKE.X, 4, LAKE.Z), 50, LAKE_R, Enum.Material.Air)
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -16, LAKE.Z), 4, LAKE_R, Enum.Material.Mud)
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water)
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -1, LAKE.Z), 2, LAKE_R + 18, Enum.Material.Sand)
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -4, LAKE.Z), 8, LAKE_R, Enum.Material.Water)
+	task.wait()
+	-- Worn paths: bridge -> crossroads -> lake / ruins / guardian grove
 	local function path(a: Vector3, b: Vector3)
-		local d = (b - a)
+		local d = b - a
 		local n = math.ceil(d.Magnitude / 10)
 		for i = 0, n do
 			local p = a + d * (i / n)
 			Terrain:FillCylinder(
-				CFrame.new(p.X, forestHeight(p.X, p.Z) - 0.5, p.Z),
+				CFrame.new(p.X, forestHeight(p.X, p.Z) - 0.6, p.Z),
 				1.5,
-				7,
+				9,
 				Enum.Material.Ground
 			)
 		end
+		task.wait()
 	end
-	path(Vector3.new(300, 0, 0), Vector3.new(560, 0, -40))
-	path(Vector3.new(560, 0, -40), Vector3.new(700, 0, 150)) -- toward the lake
-	path(Vector3.new(560, 0, -40), Vector3.new(660, 0, -260)) -- toward the ruins
-	path(Vector3.new(700, 0, 150), Vector3.new(980, 0, -40)) -- toward the guardian grove
+	local cross = polar(1050, 0)
+	path(Vector3.new(BRIDGE_X + 10, 0, 0), cross)
+	path(cross, LAKE + (cross - LAKE).Unit * (LAKE_R + 30))
+	path(cross, RUINS)
+	path(cross, GROVE - Vector3.new(GROVE_R + 40, 0, 0))
 end
 
-local function placeholderTree(pos: Vector3, scale: number, kind: string, parent: Instance)
-	local m = Instance.new("Model")
-	m.Name = kind == "willow" and "PH_WillowTree" or "PH_BroadTree"
-	placeholder(m)
-	local trunkH = (kind == "willow" and 26 or 34) * scale
+-- Prop placement: library model if available, else part placeholder
+local function libraryModel(kind: string): Model?
+	local lib = ServerStorage:FindFirstChild("PropLibrary")
+	local m = lib and lib:FindFirstChild(kind)
+	return if m and m:IsA("Model") then m else nil
+end
+
+local function addTrunkCollider(m: Model, base: CFrame, radius: number, height: number)
+	part({
+		Name = "TrunkCollider",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(height, radius * 2, radius * 2),
+		CFrame = base * CFrame.new(0, height / 2, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Transparency = 1,
+		CanCollide = true,
+		CanQuery = true,
+	}, m)
+end
+
+local function placeholderTree(kind: string, base: CFrame, scale: number, m: Model)
+	local trunkH = (kind == "Willow" and 30 or 40) * scale
 	local trunk = part({
 		Name = "Trunk",
-		Size = Vector3.new(4.5 * scale, trunkH, 4.5 * scale),
-		CFrame = CFrame.new(pos + Vector3.new(0, trunkH / 2 - 1, 0))
-			* CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+		Size = Vector3.new(5 * scale, trunkH, 5 * scale),
+		CFrame = base * CFrame.new(0, trunkH / 2 - 1, 0),
 		Color = Color3.fromRGB(110, 72, 52),
-		CanCollide = true, -- D036: only trunks collide
+		Material = Enum.Material.Wood,
+		CanCollide = true,
 	}, m)
-	trunk.Material = Enum.Material.Wood
-	local leafColor = kind == "willow" and Color3.fromRGB(122, 150, 62) or Color3.fromRGB(70, 118, 66)
-	local top = pos + Vector3.new(0, trunkH, 0)
-	for i = 1, (kind == "willow" and 6 or 5) do
-		local off = Vector3.new(RNG:NextNumber(-7, 7), RNG:NextNumber(-2, 4), RNG:NextNumber(-7, 7)) * scale
-		local size = Vector3.new(RNG:NextNumber(9, 14), RNG:NextNumber(6, 9), RNG:NextNumber(9, 14)) * scale
-		if kind == "willow" then
-			size = Vector3.new(size.X * 0.7, size.Y * 1.9, size.Z * 0.7)
+	local leafColor = kind == "Willow" and Color3.fromRGB(96, 150, 140) or Color3.fromRGB(70, 128, 72)
+	for _ = 1, (kind == "Willow" and 6 or 5) do
+		local off = Vector3.new(RNG:NextNumber(-8, 8), RNG:NextNumber(-2, 4), RNG:NextNumber(-8, 8)) * scale
+		local size = Vector3.new(RNG:NextNumber(10, 16), RNG:NextNumber(7, 10), RNG:NextNumber(10, 16))
+			* scale
+		if kind == "Willow" then
+			size = Vector3.new(size.X * 0.7, size.Y * 2, size.Z * 0.7)
 			off -= Vector3.new(0, size.Y * 0.3, 0)
 		end
 		part({
 			Name = "Foliage",
 			Size = size,
-			CFrame = CFrame.new(top + off)
+			CFrame = CFrame.new(trunk.Position + Vector3.new(0, trunkH / 2, 0) + off)
 				* CFrame.Angles(RNG:NextNumber(-0.4, 0.4), RNG:NextNumber(0, 6.28), RNG:NextNumber(-0.4, 0.4)),
 			Color = leafColor,
-			CanCollide = false, -- D036: leaves never collide
+			CanCollide = false, -- D036
 			CanTouch = false,
-			CastShadow = true,
 		}, m)
 	end
-	m.PrimaryPart = trunk
-	m.Parent = parent
 end
 
-local function glowMushroom(pos: Vector3, parent: Instance)
-	local m = Instance.new("Model")
-	m.Name = "PH_GlowMushroom"
-	placeholder(m)
-	part({
-		Name = "Stem",
-		Size = Vector3.new(0.6, 2, 0.6),
-		Position = pos + Vector3.new(0, 1, 0),
-		Color = Color3.fromRGB(235, 220, 245),
-		CanCollide = false,
-	}, m)
-	local cap = part({
-		Name = "Cap",
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(2.4, 1.2, 2.4),
-		Position = pos + Vector3.new(0, 2.2, 0),
-		Color = Color3.fromRGB(176, 110, 255),
-		CanCollide = false,
-		Material = Enum.Material.Neon,
-	}, m)
-	local light = Instance.new("PointLight")
-	light.Color = Color3.fromRGB(170, 110, 255)
-	light.Range = 10
-	light.Brightness = 1.2
-	light.Parent = cap
-	m.Parent = parent
+local function placeholderRock(base: CFrame, scale: number, m: Model)
+	for i = 1, 3 do
+		local s = Vector3.new(RNG:NextNumber(8, 14), RNG:NextNumber(7, 12), RNG:NextNumber(8, 14)) * scale / i
+		part({
+			Name = "Rock",
+			Size = s,
+			CFrame = base
+				* CFrame.new(RNG:NextNumber(-4, 4) * scale, s.Y / 2 - 1, RNG:NextNumber(-4, 4) * scale)
+				* CFrame.Angles(RNG:NextNumber(-0.3, 0.3), RNG:NextNumber(0, 6.28), RNG:NextNumber(-0.3, 0.3)),
+			Color = Color3.fromRGB(128, 112, 150),
+			Material = Enum.Material.Slate,
+		}, m)
+	end
 end
 
-local function runeArch(cf: CFrame, parent: Instance)
-	local m = Instance.new("Model")
-	m.Name = "PH_RuneArch"
-	placeholder(m)
-	local stone = Color3.fromRGB(120, 118, 132)
+local function placeholderArch(base: CFrame, m: Model)
+	local stone = Color3.fromRGB(128, 118, 145)
+	local glow = Color3.fromRGB(180, 120, 255)
 	part({
 		Name = "PillarL",
 		Size = Vector3.new(5, 22, 5),
-		CFrame = cf * CFrame.new(-9, 11, 0),
+		CFrame = base * CFrame.new(-9, 11, 0),
 		Color = stone,
 		Material = Enum.Material.Slate,
 	}, m)
 	part({
 		Name = "PillarR",
-		Size = Vector3.new(5, 18, 5),
-		CFrame = cf * CFrame.new(9, 9, 0) * CFrame.Angles(0, 0, 0.06),
+		Size = Vector3.new(5, 22, 5),
+		CFrame = base * CFrame.new(9, 11, 0),
 		Color = stone,
 		Material = Enum.Material.Slate,
 	}, m)
 	part({
 		Name = "Lintel",
 		Size = Vector3.new(24, 4, 5),
-		CFrame = cf * CFrame.new(-1, 23, 0) * CFrame.Angles(0, 0, -0.08),
+		CFrame = base * CFrame.new(0, 23, 0),
 		Color = stone,
 		Material = Enum.Material.Slate,
 	}, m)
 	part({
 		Name = "RuneL",
 		Size = Vector3.new(2, 5, 0.3),
-		CFrame = cf * CFrame.new(-9, 10, -2.6),
-		Color = Color3.fromRGB(180, 120, 255),
+		CFrame = base * CFrame.new(-9, 12, -2.6),
+		Color = glow,
 		Material = Enum.Material.Neon,
 		CanCollide = false,
 	}, m)
 	part({
 		Name = "RuneR",
 		Size = Vector3.new(2, 5, 0.3),
-		CFrame = cf * CFrame.new(9, 9, -2.6),
-		Color = Color3.fromRGB(180, 120, 255),
+		CFrame = base * CFrame.new(9, 12, -2.6),
+		Color = glow,
 		Material = Enum.Material.Neon,
 		CanCollide = false,
 	}, m)
+end
+
+-- kind: Willow | BroadTree | RockLarge | RuneArch. base = ground contact frame. scale = 1 nominal.
+local function placeProp(kind: string, base: CFrame, scale: number, parent: Instance): Model
+	-- Until a BroadTree model exists, the willow stands in for it
+	local src = libraryModel(kind) or (if kind == "BroadTree" then libraryModel("Willow") else nil)
+	local m: Model
+	if src then
+		m = src:Clone()
+		local target = (src:GetAttribute("NominalHeight") :: number?) or 40
+		local _, size = src:GetBoundingBox()
+		m:ScaleTo(m:GetScale() * (target * scale) / size.Y)
+		m:PivotTo(base.Rotation + base.Position)
+		local cf, s2 = m:GetBoundingBox()
+		local bottom = Vector3.new(cf.Position.X, cf.Position.Y - s2.Y / 2 + 0.5, cf.Position.Z)
+		m:PivotTo(m:GetPivot() + (base.Position - bottom))
+		local isTree = kind == "Willow" or kind == "BroadTree"
+		for _, d in m:GetDescendants() do
+			if d:IsA("BasePart") then
+				d.Anchored = true
+				if isTree then
+					d.CanCollide = false -- D036: the mesh includes leaves; the collider below is the trunk only
+					d.CanTouch = false
+				end
+			end
+		end
+		if isTree then
+			local tr = ((src:GetAttribute("TrunkRadius") :: number?) or 2.5) * scale
+			local th = ((src:GetAttribute("TrunkHeight") :: number?) or 20) * scale
+			addTrunkCollider(m, base, tr, th)
+		end
+	else
+		m = Instance.new("Model")
+		placeholder(m)
+		if kind == "Willow" or kind == "BroadTree" then
+			placeholderTree(kind, base, scale, m)
+		elseif kind == "RockLarge" then
+			placeholderRock(base, scale, m)
+		else
+			placeholderArch(base, m)
+		end
+	end
+	m.Name = kind
 	m.Parent = parent
+	return m
+end
+Blockout.placeProp = placeProp
+
+local function labelOn(p: BasePart, text: string, color: Color3, size: UDim2, maxDist: number)
+	local bb = Instance.new("BillboardGui")
+	bb.Size = size
+	bb.StudsOffset = Vector3.new(0, 10, 0)
+	bb.MaxDistance = maxDist
+	local t = Instance.new("TextLabel")
+	t.Size = UDim2.fromScale(1, 1)
+	t.BackgroundTransparency = 1
+	t.TextColor3 = color
+	t.TextStrokeTransparency = 0.2
+	t.TextScaled = true
+	t.Font = Enum.Font.GothamBold
+	t.Text = text
+	t.Parent = bb
+	bb.Parent = p
 end
 
 function Blockout.hub(world: Instance)
 	local hub = folder("HomeTreeHub", world)
-	-- Mother Tree placeholder: massive trunk, glowing roots, canopy without collision
+	-- Mother Tree: huge trunk, glowing roots, canopy without collision
 	local tree = Instance.new("Model")
 	tree.Name = "PH_MotherTree"
 	placeholder(tree)
 	part({
 		Name = "Trunk",
 		Shape = Enum.PartType.Cylinder,
-		Size = Vector3.new(240, 80, 80),
-		CFrame = CFrame.new(0, 118, 0) * CFrame.Angles(0, 0, math.rad(90)),
-		Color = Color3.fromRGB(104, 70, 50),
+		Size = Vector3.new(340, 120, 120),
+		CFrame = CFrame.new(0, 168, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = Color3.fromRGB(118, 78, 58),
 		Material = Enum.Material.Wood,
 	}, tree)
-	for i = 0, 7 do
-		local a = i / 8 * math.pi * 2 + 0.2
+	for i = 0, 9 do
+		local a = i / 10 * math.pi * 2 + 0.2
 		local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+		local cf = CFrame.lookAt(dir * 80 + Vector3.new(0, 3, 0), dir * 160)
+			* CFrame.Angles(math.rad(-6), 0, 0)
 		part({
 			Name = "Root",
-			Size = Vector3.new(9, 7, 46),
-			CFrame = CFrame.lookAt(dir * 52 + Vector3.new(0, 2, 0), dir * 100)
-				* CFrame.Angles(math.rad(-8), 0, 0),
-			Color = Color3.fromRGB(96, 64, 46),
+			Size = Vector3.new(14, 10, 80),
+			CFrame = cf,
+			Color = Color3.fromRGB(104, 70, 52),
 			Material = Enum.Material.Wood,
 		}, tree)
 		part({
 			Name = "RootGlow",
-			Size = Vector3.new(1.2, 0.6, 40),
-			CFrame = CFrame.lookAt(dir * 52 + Vector3.new(0, 5.8, 0), dir * 100)
-				* CFrame.Angles(math.rad(-8), 0, 0),
+			Size = Vector3.new(1.6, 0.8, 70),
+			CFrame = cf * CFrame.new(0, 5.2, 0),
 			Color = Color3.fromRGB(170, 110, 255),
 			Material = Enum.Material.Neon,
 			CanCollide = false,
 		}, tree)
 	end
-	for _ = 1, 20 do
-		local off = Vector3.new(RNG:NextNumber(-100, 100), RNG:NextNumber(-15, 35), RNG:NextNumber(-100, 100))
+	for _ = 1, 26 do
+		local off = Vector3.new(RNG:NextNumber(-150, 150), RNG:NextNumber(-20, 50), RNG:NextNumber(-150, 150))
 		part({
 			Name = "Foliage",
-			Size = Vector3.new(RNG:NextNumber(60, 90), RNG:NextNumber(30, 44), RNG:NextNumber(60, 90)),
-			CFrame = CFrame.new(Vector3.new(0, 245, 0) + off)
+			Size = Vector3.new(RNG:NextNumber(80, 130), RNG:NextNumber(40, 60), RNG:NextNumber(80, 130)),
+			CFrame = CFrame.new(Vector3.new(0, 350, 0) + off)
 				* CFrame.Angles(RNG:NextNumber(-0.3, 0.3), RNG:NextNumber(0, 6.28), RNG:NextNumber(-0.3, 0.3)),
-			Color = Color3.fromRGB(78, 128, 70),
+			Color = Color3.fromRGB(84, 140, 96),
 			CanCollide = false,
 			CanTouch = false,
 		}, tree)
 	end
 	tree.Parent = hub
-
-	-- Bridges over the river ring (4) and the main bridge east to the forest
+	-- 4 bridges over the border river, one toward each inner region (EF = +X)
 	for i = 0, 3 do
-		local a = i / 4 * math.pi * 2
-		local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+		local dir = polar(1, i * 90)
 		part({
 			Name = "RingBridge",
-			Size = Vector3.new(14, 1.5, 40),
-			CFrame = CFrame.lookAt(dir * 132 + Vector3.new(0, 0.8, 0), dir * 200 + Vector3.new(0, 0.8, 0)),
-			Color = Color3.fromRGB(140, 102, 70),
+			Size = Vector3.new(28, 1.6, RIVER_OUT - RIVER_IN + 30),
+			CFrame = CFrame.lookAt(
+				dir * ((RIVER_IN + RIVER_OUT) / 2) + Vector3.new(0, 0.8, 0),
+				dir * 1000 + Vector3.new(0, 0.8, 0)
+			),
+			Color = Color3.fromRGB(150, 110, 76),
 			Material = Enum.Material.WoodPlanks,
 		}, hub)
 	end
-	part({
-		Name = "ForestBridge",
-		Size = Vector3.new(64, 2, 16),
-		Position = Vector3.new(250, 0.8, 0),
-		Color = Color3.fromRGB(140, 102, 70),
-		Material = Enum.Material.WoodPlanks,
-	}, hub)
-
-	-- Facility pads on the outer ring (r=165) and plot pads inside the ring near the trunk (r=80)
-	local facilities =
-		{ "Hatchery", "SoulSeedStorage", "Forge", "Shop", "QuestNPC", "TravelNPC", "FoodVendor" }
-	for i, name in facilities do
-		local a = math.rad(-150 + (i - 1) * 50)
-		local p = Vector3.new(math.cos(a) * 165, 1.0, math.sin(a) * 165)
-		local pad = part({
-			Name = "Facility_" .. name,
-			Shape = Enum.PartType.Cylinder,
-			Size = Vector3.new(1, 22, 22),
-			CFrame = CFrame.new(p) * CFrame.Angles(0, 0, math.rad(90)),
-			Color = Color3.fromRGB(200, 180, 140),
-			Material = Enum.Material.Cobblestone,
-		}, hub)
-		local bb = Instance.new("BillboardGui")
-		bb.Size = UDim2.fromOffset(160, 36)
-		bb.StudsOffset = Vector3.new(0, 8, 0)
-		bb.AlwaysOnTop = false
-		bb.MaxDistance = 200
-		local label = Instance.new("TextLabel")
-		label.Size = UDim2.fromScale(1, 1)
-		label.BackgroundTransparency = 1
-		label.TextColor3 = Color3.new(1, 1, 1)
-		label.TextStrokeTransparency = 0.3
-		label.TextScaled = true
-		label.Text = name
-		label.Parent = bb
-		bb.Parent = pad
-	end
+	-- Plots close around the Mother Tree, facilities spread across the open meadow
 	for i = 0, 5 do
-		local a = i / 6 * math.pi * 2 + math.pi / 6
+		local a = i * 60 + 30
 		part({
 			Name = "PlotPad_" .. (i + 1),
-			Size = Vector3.new(26, 0.6, 26),
-			CFrame = CFrame.new(math.cos(a) * 85, 0.9, math.sin(a) * 85) * CFrame.Angles(0, -a, 0),
-			Color = Color3.fromRGB(120, 160, 90),
+			Size = Vector3.new(44, 0.6, 44),
+			CFrame = CFrame.new(polar(185, a) + Vector3.new(0, 0.9, 0)) * CFrame.Angles(0, -math.rad(a), 0),
+			Color = Color3.fromRGB(120, 165, 92),
 			Material = Enum.Material.LeafyGrass,
 		}, hub)
 	end
+	local facilities =
+		{ "Hatchery", "SoulSeedStorage", "Forge", "Shop", "QuestNPC", "TravelNPC", "FoodVendor" }
+	for i, name in facilities do
+		local a = -160 + (i - 1) * 48
+		local pad = part({
+			Name = "Facility_" .. name,
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(1, 40, 40),
+			CFrame = CFrame.new(polar(390, a) + Vector3.new(0, 1, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+			Color = Color3.fromRGB(205, 188, 150),
+			Material = Enum.Material.Cobblestone,
+		}, hub)
+		labelOn(pad, name, Color3.new(1, 1, 1), UDim2.fromOffset(180, 40), 400)
+	end
+	-- Lanterns ringing the meadow edge, with gateway gaps toward each inner region
+	for i = 0, 47 do
+		local deg = i * 7.5
+		local gap = deg % 90
+		if gap > 9 and gap < 81 then
+			local p = polar(RIVER_IN - 15, deg)
+			part({
+				Name = "LanternPost",
+				Size = Vector3.new(1, 9, 1),
+				Position = p + Vector3.new(0, 4.5, 0),
+				Color = Color3.fromRGB(90, 70, 60),
+				Material = Enum.Material.Wood,
+			}, hub)
+			local lamp = part({
+				Name = "Lantern",
+				Shape = Enum.PartType.Ball,
+				Size = Vector3.new(2.4, 2.4, 2.4),
+				Position = p + Vector3.new(0, 9.6, 0),
+				Color = Color3.fromRGB(255, 210, 140),
+				Material = Enum.Material.Neon,
+				CanCollide = false,
+			}, hub)
+			local l = Instance.new("PointLight")
+			l.Color = Color3.fromRGB(255, 200, 140)
+			l.Range = 18
+			l.Brightness = 1
+			l.Parent = lamp
+		end
+	end
+	-- Safe zone volume: server combat/AI systems read it (no creatures, no PvE damage)
+	local safe = part({
+		Name = "SafeZone",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(200, RIVER_IN * 2, RIVER_IN * 2),
+		CFrame = CFrame.new(0, 90, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Transparency = 1,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = true,
+	}, hub)
+	safe:SetAttribute("Zone", "Hub")
 	local spawn = Instance.new("SpawnLocation")
 	spawn.Name = "HubSpawn"
 	spawn.Anchored = true
-	spawn.Size = Vector3.new(12, 1, 12)
-	spawn.Position = Vector3.new(180, 1, 0)
+	spawn.Size = Vector3.new(16, 1, 16)
+	spawn.Position = Vector3.new(340, 1, 0)
 	spawn.Transparency = 0.6
 	spawn.Neutral = true
 	spawn.Duration = 0
@@ -390,127 +494,184 @@ end
 function Blockout.forest(world: Instance)
 	local forest = folder("EnchantedForest", world)
 	local props = folder("Props", forest)
-	local function inLake(x: number, z: number): boolean
-		return (Vector2.new(x, z) - Vector2.new(820, 250)).Magnitude < 112
+	local function nearPath(p: Vector3): boolean
+		return math.abs(p.Z) < 18 and p.X < 1080
 	end
-	local function onPath(x: number, z: number): boolean
-		return math.abs(z) < 14 and x < 560
+	local function blocked(p: Vector3): boolean
+		return (p - LAKE).Magnitude < LAKE_R + 25
+			or (p - GROVE).Magnitude < GROVE_R + 15
+			or (p - RUINS).Magnitude < 90
+			or nearPath(p)
 	end
-	local function inGrove(x: number, z: number): boolean
-		return (Vector2.new(x, z) - Vector2.new(980, -40)).Magnitude < 70
-	end
+	-- Trees: density follows grove noise; willows cluster around the lake
 	local count = 0
-	for _ = 1, 4000 do
-		if count >= 340 then
+	for _ = 1, 20000 do
+		if count >= 1400 then
 			break
 		end
-		local x, z = RNG:NextNumber(260, 1150), RNG:NextNumber(-1150, 1150)
-		if inForestWedge(x, z, 15) and not inLake(x, z) and not onPath(x, z) and not inGrove(x, z) then
-			local lakeD = (Vector2.new(x, z) - Vector2.new(820, 250)).Magnitude
-			local kind = (lakeD < 170 or RNG:NextNumber() < 0.25) and "willow" or "broad"
-			placeholderTree(Vector3.new(x, forestHeight(x, z), z), RNG:NextNumber(0.8, 1.35), kind, props)
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 20) and not blocked(p) and RNG:NextNumber() < groveDensity(p.X, p.Z) then
+			local lakeD = (p - LAKE).Magnitude
+			local kind = (lakeD < LAKE_R + 260 or RNG:NextNumber() < 0.15) and "Willow" or "BroadTree"
+			local base = CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z)
+				* CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0)
+			placeProp(kind, base, RNG:NextNumber(0.85, 1.35), props)
 			count += 1
-			if count % 40 == 0 then
+			if count % 50 == 0 then
 				task.wait()
 			end
 		end
 	end
-	for _ = 1, 500 do
-		local x, z = RNG:NextNumber(260, 1150), RNG:NextNumber(-1150, 1150)
-		if inForestWedge(x, z, 10) and not inLake(x, z) then
-			glowMushroom(Vector3.new(x, forestHeight(x, z), z), props)
+	-- Rocks
+	for _ = 1, 220 do
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 20) and not blocked(p) then
+			placeProp(
+				"RockLarge",
+				CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+				RNG:NextNumber(0.5, 1.2),
+				props
+			)
 		end
 	end
 	task.wait()
-	-- Lotus placeholders on the lake
-	for _ = 1, 14 do
-		local a, r = RNG:NextNumber(0, 6.28), RNG:NextNumber(10, 80)
+	-- Glow mushrooms (1 in 4 carries a light)
+	local shrooms = folder("Mushrooms", forest)
+	for i = 1, 900 do
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 10) and (p - LAKE).Magnitude > LAKE_R + 5 then
+			local y = forestHeight(p.X, p.Z)
+			part({
+				Name = "Stem",
+				Size = Vector3.new(0.6, 2, 0.6),
+				Position = Vector3.new(p.X, y + 1, p.Z),
+				Color = Color3.fromRGB(235, 220, 245),
+				CanCollide = false,
+			}, shrooms)
+			local cap = part({
+				Name = "Cap",
+				Shape = Enum.PartType.Ball,
+				Size = Vector3.new(2.4, 1.2, 2.4),
+				Position = Vector3.new(p.X, y + 2.2, p.Z),
+				Color = Color3.fromRGB(176, 110, 255),
+				Material = Enum.Material.Neon,
+				CanCollide = false,
+			}, shrooms)
+			if i % 4 == 0 then
+				local l = Instance.new("PointLight")
+				l.Color = Color3.fromRGB(170, 110, 255)
+				l.Range = 12
+				l.Brightness = 1.2
+				l.Parent = cap
+			end
+		end
+		if i % 150 == 0 then
+			task.wait()
+		end
+	end
+	-- Lotus pads on the lake
+	for _ = 1, 30 do
+		local a, r = RNG:NextNumber(0, 6.28), RNG:NextNumber(15, LAKE_R - 20)
 		part({
 			Name = "PH_Lotus",
 			Shape = Enum.PartType.Cylinder,
-			Size = Vector3.new(0.4, 4, 4),
-			CFrame = CFrame.new(820 + math.cos(a) * r, 0.3, 250 + math.sin(a) * r)
+			Size = Vector3.new(0.4, 5, 5),
+			CFrame = CFrame.new(LAKE.X + math.cos(a) * r, 0.2, LAKE.Z + math.sin(a) * r)
 				* CFrame.Angles(0, 0, math.rad(90)),
 			Color = Color3.fromRGB(255, 150, 215),
 			Material = Enum.Material.Neon,
 			CanCollide = false,
 		}, props)
 	end
-	-- Ruins subregion: a few rune arches, very sparse (GDD)
+	-- Ruins: a small cluster of rune arches (very sparse architecture, GDD) plus 3 lone arches elsewhere
 	local ruins = folder("Ruins", forest)
-	for _, spot in { Vector3.new(660, 0, -260), Vector3.new(610, 0, -310), Vector3.new(720, 0, -330) } do
-		runeArch(
-			CFrame.new(spot.X, forestHeight(spot.X, spot.Z) - 1, spot.Z)
-				* CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+	for i = 0, 4 do
+		local p = RUINS + polar(RNG:NextNumber(20, 70), i * 72 + RNG:NextNumber(-15, 15))
+		placeProp(
+			"RuneArch",
+			CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+			1,
 			ruins
 		)
 	end
-	-- Guardian grove: boss arena ring with gate
+	for _, pp in { polar(900, 30), polar(1900, -30), polar(2100, 25) } do
+		placeProp(
+			"RuneArch",
+			CFrame.new(pp.X, forestHeight(pp.X, pp.Z), pp.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+			1,
+			ruins
+		)
+	end
+	-- Guardian grove: boss arena ring with a west-facing gate
 	local grove = folder("GuardianGrove", forest)
-	local gy = forestHeight(980, -40)
-	for i = 0, 15 do
-		local a = i / 16 * math.pi * 2
-		if i ~= 8 then -- gap = gate facing west
+	local gy = forestHeight(GROVE.X, GROVE.Z)
+	for i = 0, 23 do
+		if i ~= 12 then
+			local p = GROVE + polar(GROVE_R, i * 15)
 			part({
 				Name = "ArenaStone",
-				Size = Vector3.new(6, RNG:NextNumber(10, 18), 6),
-				Position = Vector3.new(980 + math.cos(a) * 62, gy + 5, -40 + math.sin(a) * 62),
-				Color = Color3.fromRGB(105, 110, 98),
+				Size = Vector3.new(8, RNG:NextNumber(14, 24), 8),
+				Position = Vector3.new(p.X, gy + 6, p.Z),
+				Color = Color3.fromRGB(112, 108, 120),
 				Material = Enum.Material.Slate,
 			}, grove)
 		end
 	end
 	part({
 		Name = "BossGate",
-		Size = Vector3.new(2, 16, 22),
-		Position = Vector3.new(918, gy + 8, -40),
+		Size = Vector3.new(2, 20, 30),
+		Position = Vector3.new(GROVE.X - GROVE_R, gy + 10, GROVE.Z),
 		Color = Color3.fromRGB(170, 110, 255),
 		Material = Enum.Material.ForceField,
 		CanCollide = false,
 		Transparency = 0.4,
 	}, grove)
-
-	-- Discovery triggers for the three subregions (invisible volumes)
+	-- Discovery zones for the three subregions
 	local discovery = folder("DiscoveryZones", forest)
 	for _, z in
 		{
-			{ "Subregion_Lake", Vector3.new(820, 10, 250), Vector3.new(260, 40, 260) },
-			{ "Subregion_Ruins", Vector3.new(665, 10, -290), Vector3.new(200, 40, 180) },
-			{ "Subregion_GuardianGrove", Vector3.new(980, 10, -40), Vector3.new(180, 40, 180) },
+			{ "Subregion_Lake", LAKE, LAKE_R * 2 + 200 },
+			{ "Subregion_Ruins", RUINS, 300 },
+			{ "Subregion_GuardianGrove", GROVE, GROVE_R * 2 + 120 },
 		}
 	do
+		local c = z[2] :: Vector3
+		local s = z[3] :: number
 		part({
 			Name = z[1],
-			Size = z[3],
-			Position = z[2],
+			Size = Vector3.new(s, 60, s),
+			Position = c + Vector3.new(0, 20, 0),
 			Transparency = 1,
 			CanCollide = false,
 			CanQuery = false,
 			CanTouch = true,
 		}, discovery)
 	end
-
-	-- Creature spawn markers (server reads these; content IDs from Creature Database)
+	-- Creature spawn points (radius deg): species from the Creature Database
 	local spawns = folder("SpawnPoints", forest)
 	local plan = {
-		{ "ef_gigantic_rabbit", Vector3.new(420, 0, 160) },
-		{ "ef_gigantic_rabbit", Vector3.new(480, 0, -200) },
-		{ "ef_star_deer", Vector3.new(560, 0, 120) },
-		{ "ef_star_deer", Vector3.new(700, 0, -120) },
-		{ "ef_witch_frog", Vector3.new(720, 0, 330) },
-		{ "ef_witch_frog", Vector3.new(900, 0, 170) },
-		{ "ef_foxcat", Vector3.new(950, 0, -260) },
-		{ "ef_mutated_tail_squirrel", Vector3.new(500, 0, 360) },
-		{ "ef_mutated_tail_squirrel", Vector3.new(1000, 0, 380) },
-		{ "ef_prancy", Vector3.new(880, 0, -420) },
-		{ "ef_golden_barn_owl", Vector3.new(1000, 0, 300) },
-		{ "ef_rune_bear", Vector3.new(640, 0, -380) },
+		{ "ef_gigantic_rabbit", 900, 15 },
+		{ "ef_gigantic_rabbit", 1000, -28 },
+		{ "ef_gigantic_rabbit", 1300, 34 },
+		{ "ef_star_deer", 1250, 8 },
+		{ "ef_star_deer", 1700, -12 },
+		{ "ef_star_deer", 2000, 30 },
+		{ "ef_witch_frog", 1450, 32 },
+		{ "ef_witch_frog", 1700, 20 },
+		{ "ef_foxcat", 1900, -25 },
+		{ "ef_foxcat", 2300, 12 },
+		{ "ef_mutated_tail_squirrel", 1150, 38 },
+		{ "ef_mutated_tail_squirrel", 2200, -36 },
+		{ "ef_prancy", 1600, -38 },
+		{ "ef_prancy", 2500, 30 },
+		{ "ef_golden_barn_owl", 2550, 18 },
+		{ "ef_rune_bear", 1400, -32 },
 	}
 	for i, s in plan do
-		local p = s[2]
+		local p = polar(s[2] :: number, s[3] :: number)
 		local marker = part({
 			Name = "Spawn_" .. i,
-			Size = Vector3.new(4, 0.4, 4),
+			Size = Vector3.new(6, 0.4, 6),
 			Position = Vector3.new(p.X, forestHeight(p.X, p.Z) + 0.3, p.Z),
 			Transparency = 1,
 			CanCollide = false,
@@ -520,119 +681,78 @@ function Blockout.forest(world: Instance)
 	end
 end
 
--- Zone rings and wedge borders so the 15-region circle is readable during blockout.
 function Blockout.mapSchema(world: Instance)
 	local schema = folder("MapSchema", world)
-	local function label(pos: Vector3, text: string, color: Color3)
-		local p = part(
-			{
-				Name = "Label",
-				Size = Vector3.new(2, 2, 2),
-				Position = pos,
-				Transparency = 1,
-				CanCollide = false,
-				CanQuery = false,
-				CanTouch = false,
-			},
-			schema
-		)
-		local bb = Instance.new("BillboardGui")
-		bb.Size = UDim2.fromOffset(260, 50)
-		bb.MaxDistance = 4000
-		bb.AlwaysOnTop = true
-		local t = Instance.new("TextLabel")
-		t.Size = UDim2.fromScale(1, 1)
-		t.BackgroundTransparency = 1
-		t.TextColor3 = color
-		t.TextStrokeTransparency = 0.2
-		t.TextScaled = true
-		t.Font = Enum.Font.GothamBold
-		t.Text = text
-		t.Parent = bb
-		bb.Parent = p
-	end
-	local function borderPost(pos: Vector3, color: Color3)
-		part(
-			{
-				Name = "BorderPost",
-				Size = Vector3.new(3, 14, 3),
-				Position = pos + Vector3.new(0, 6, 0),
-				Color = color,
-				Material = Enum.Material.Neon,
-				CanCollide = false,
-				Transparency = 0.3,
-			},
-			schema
-		)
-	end
 	local blue, yellow, red =
 		Color3.fromRGB(90, 150, 255), Color3.fromRGB(255, 215, 80), Color3.fromRGB(255, 90, 90)
-	-- Ring boundaries (inner/middle and middle/outer), posts every 6 degrees
-	for i = 0, 59 do
-		local a = math.rad(i * 6)
-		local d = Vector3.new(math.cos(a), 0, math.sin(a))
-		borderPost(d * INNER_R, blue)
-		borderPost(d * 2300, yellow)
-		borderPost(d * 3200, red)
+	local function post(p: Vector3, color: Color3)
+		part({
+			Name = "BorderPost",
+			Size = Vector3.new(4, 20, 4),
+			Position = p + Vector3.new(0, 9, 0),
+			Color = color,
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+			Transparency = 0.3,
+		}, schema)
 	end
-	-- Wedge borders: inner zone 4 wedges (Enchanted Forest = -45..45 deg), middle 7, outer 4
-	local function rays(n: number, offsetDeg: number, r0: number, r1: number, color: Color3)
+	local function label(p: Vector3, text: string, color: Color3)
+		local anchor = part({
+			Name = "Label",
+			Size = Vector3.new(2, 2, 2),
+			Position = p + Vector3.new(0, 80, 0),
+			Transparency = 1,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+		}, schema)
+		labelOn(anchor, text, color, UDim2.fromOffset(280, 50), 12000)
+	end
+	for i = 0, 89 do
+		post(polar(INNER_R, i * 4), blue)
+		post(polar(MIDDLE_R, i * 4), yellow)
+		post(polar(OUTER_R, i * 4), red)
+	end
+	local function rays(n: number, r0: number, r1: number, color: Color3)
 		for k = 0, n - 1 do
-			local a = math.rad(offsetDeg + k * 360 / n)
-			local d = Vector3.new(math.cos(a), 0, math.sin(a))
-			for r = r0, r1, 60 do
-				borderPost(d * r, color)
+			for r = r0, r1, 120 do
+				post(polar(r, -45 + k * 360 / n), color)
 			end
 		end
 	end
-	rays(4, -45, HUB_R + 40, INNER_R, blue)
-	rays(7, -45, INNER_R, 2300, yellow)
-	rays(4, -45, 2300, 3200, red)
-	-- Region labels (positions are provisional; only region 1 is built)
-	label(Vector3.new(700, 90, 0), "1  Enchanted Forest", Color3.fromRGB(160, 255, 160))
+	rays(4, HUB_R + 60, INNER_R, blue)
+	rays(7, INNER_R, MIDDLE_R, yellow)
+	rays(4, MIDDLE_R, OUTER_R, red)
+	label(polar(1700, 0), "1  Enchanted Forest", Color3.fromRGB(160, 255, 160))
 	for k = 1, 3 do
-		local a = math.rad(k * 90)
-		label(
-			Vector3.new(math.cos(a), 0, math.sin(a)) * 700 + Vector3.new(0, 60, 0),
-			`Region {k + 1} (inner, later)`,
-			blue
-		)
+		label(polar(1700, k * 90), `Region {k + 1} (inner)`, blue)
 	end
 	for k = 0, 6 do
-		local a = math.rad(-45 + (k + 0.5) * 360 / 7)
-		label(
-			Vector3.new(math.cos(a), 0, math.sin(a)) * 1725 + Vector3.new(0, 60, 0),
-			`Region {k + 5} (middle)`,
-			yellow
-		)
+		label(polar((INNER_R + MIDDLE_R) / 2, -45 + (k + 0.5) * 360 / 7), `Region {k + 5} (middle)`, yellow)
 	end
 	for k = 0, 3 do
-		local a = math.rad(k * 90)
-		label(
-			Vector3.new(math.cos(a), 0, math.sin(a)) * 2750 + Vector3.new(0, 60, 0),
-			`Region {k + 12} (future)`,
-			red
-		)
+		label(polar((MIDDLE_R + OUTER_R) / 2, k * 90), `Region {k + 12} (future)`, red)
 	end
 end
 
 function Blockout.lighting()
 	local Lighting = game:GetService("Lighting")
 	Lighting.ClockTime = 14.5
-	Lighting.Brightness = 2.2
+	Lighting.Brightness = 2.4
 	Lighting.EnvironmentDiffuseScale = 0.6
 	Lighting.EnvironmentSpecularScale = 0.3
 	Lighting.OutdoorAmbient = Color3.fromRGB(150, 140, 170)
 	local atm = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
-	atm.Density = 0.25
-	atm.Haze = 1
-	atm.Color = Color3.fromRGB(200, 195, 215)
-	atm.Decay = Color3.fromRGB(115, 105, 145)
+	atm.Density = 0.22
+	atm.Haze = 0.8
+	atm.Color = Color3.fromRGB(205, 198, 222)
+	atm.Decay = Color3.fromRGB(120, 108, 150)
 	atm.Parent = Lighting
-	local cc = Lighting:FindFirstChild("WorldColor") :: ColorCorrectionEffect?
-		or Instance.new("ColorCorrectionEffect")
+	local cc = (
+		Lighting:FindFirstChild("WorldColor") or Instance.new("ColorCorrectionEffect")
+	) :: ColorCorrectionEffect
 	cc.Name = "WorldColor"
-	cc.Saturation = 0.12 -- owner: slightly more vivid
+	cc.Saturation = 0.15 -- owner: slightly more vivid
 	cc.Contrast = 0.05
 	cc.Parent = Lighting
 end
