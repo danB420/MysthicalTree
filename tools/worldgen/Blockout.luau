@@ -95,6 +95,72 @@ function Blockout.clear()
 	end
 end
 
+-- Path network (quadratic curves): bridge -> crossroads -> lake / ruins / guardian gate, plus a loop past the grove
+local CROSS = polar(750, 0)
+local function edgeToward(center: Vector3, radius: number, from: Vector3): Vector3
+	return center + (from - center).Unit * radius
+end
+local GATE = Vector3.new(GROVE.X - GROVE_R - 50, 0, GROVE.Z)
+local PATHS: { { Vector3 } } = {
+	{ Vector3.new(BRIDGE_X + 10, 0, 0), polar(560, -6), CROSS },
+	{ CROSS, polar(880, 14), edgeToward(LAKE, LAKE_R + 30, CROSS) },
+	{ CROSS, polar(850, -12), edgeToward(RUINS, 75, CROSS) },
+	{ CROSS, polar(1250, 8), GATE },
+	{ edgeToward(LAKE, LAKE_R + 30, GROVE), polar(1420, 20), GATE + Vector3.new(0, 0, 40) },
+	{ edgeToward(RUINS, 75, GROVE), polar(1330, -22), GATE - Vector3.new(0, 0, 40) },
+}
+local function bezier(pth: { Vector3 }, t: number): Vector3
+	return pth[1] * (1 - t) ^ 2 + pth[2] * (2 * (1 - t) * t) + pth[3] * t ^ 2
+end
+local PATH_PTS: { Vector3 } = {}
+local PATH_GRID: { [string]: { Vector3 } } = {}
+local CELL = 40
+for _, pth in PATHS do
+	local n = math.ceil(((pth[2] - pth[1]).Magnitude + (pth[3] - pth[2]).Magnitude) / 8)
+	for i = 0, n do
+		local p = bezier(pth, i / n)
+		table.insert(PATH_PTS, p)
+		local k = `{p.X // CELL},{p.Z // CELL}`
+		PATH_GRID[k] = PATH_GRID[k] or {}
+		table.insert(PATH_GRID[k], p)
+	end
+end
+-- Horizontal distance to the nearest path point (math.huge when farther than ~CELL)
+local function distToPath(p: Vector3): number
+	local best = math.huge
+	local cx, cz = p.X // CELL, p.Z // CELL
+	for dx = -1, 1 do
+		for dz = -1, 1 do
+			local list = PATH_GRID[`{cx + dx},{cz + dz}`]
+			if list then
+				for _, q in list do
+					local d = math.sqrt((p.X - q.X) ^ 2 + (p.Z - q.Z) ^ 2)
+					if d < best then
+						best = d
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- Sunlit clearings: POIs plus four Golden Apple glades
+local APPLE_CLEARINGS = { polar(1230, 31), polar(1460, -12), polar(640, -30), polar(1150, -37) }
+local CLEARINGS: { { any } } = { { CROSS, 70 }, { LAKE, LAKE_R + 40 }, { RUINS, 115 }, { GROVE, GROVE_R + 45 } }
+for _, c in APPLE_CLEARINGS do
+	table.insert(CLEARINGS, { c, 50 })
+end
+local function inClearing(p: Vector3, pad: number): boolean
+	for _, c in CLEARINGS do
+		local q = c[1] :: Vector3
+		if math.sqrt((p.X - q.X) ^ 2 + (p.Z - q.Z) ^ 2) < (c[2] :: number) + pad then
+			return true
+		end
+	end
+	return false
+end
+
 function Blockout.terrain()
 	-- Inner disc (hub + regions 1-4) as flat ground, built from 400-stud tiles
 	local tile = 400
@@ -139,51 +205,55 @@ function Blockout.terrain()
 		end
 	end
 	task.wait()
-	-- Leafy grass patches inside groves for colour variation
-	for _ = 1, 400 do
+	-- Leafy grass (forest floor) under the groves, plain grass stays in the glades
+	for _ = 1, 700 do
 		local x, z = RNG:NextNumber(FOREST_MIN_R, INNER_R), RNG:NextNumber(-INNER_R, INNER_R)
-		if inForestWedge(x, z, 20) and groveDensity(x, z) > 0.6 then
+		if inForestWedge(x, z, 20) and groveDensity(x, z) > 0.4 then
 			Terrain:FillCylinder(
 				CFrame.new(x, forestHeight(x, z) - 1, z),
 				2,
-				RNG:NextNumber(20, 45),
+				RNG:NextNumber(25, 55),
 				Enum.Material.LeafyGrass
 			)
 		end
 	end
 	task.wait()
-	-- Lake landmark
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -1, LAKE.Z), 2, LAKE_R + 18, Enum.Material.Sand) -- shore ring
+	-- Lake: mossy earth shore (no beach), water surface at y=0
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -1, LAKE.Z), 2, LAKE_R + 16, Enum.Material.Ground)
 	Terrain:FillCylinder(CFrame.new(LAKE.X, 4, LAKE.Z), 50, LAKE_R, Enum.Material.Air)
 	Terrain:FillCylinder(CFrame.new(LAKE.X, -16, LAKE.Z), 4, LAKE_R, Enum.Material.Mud)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water) -- surface at y=0
-	-- Top 4-stud voxel layer must be cleared first or the shore sand stays on top of the water
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water)
+	-- Top 4-stud voxel layer must be cleared first or the shore material stays on top of the water
 	Terrain:FillCylinder(CFrame.new(LAKE.X, -2, LAKE.Z), 4, LAKE_R - 2, Enum.Material.Air)
 	Terrain:FillCylinder(CFrame.new(LAKE.X, -2, LAKE.Z), 4, LAKE_R - 2, Enum.Material.Water)
+	for deg = 0, 359, 6 do
+		local p = LAKE + polar(LAKE_R + RNG:NextNumber(4, 14), deg)
+		Terrain:FillCylinder(CFrame.new(p.X, -0.6, p.Z), 1.5, RNG:NextNumber(6, 12), Enum.Material.LeafyGrass)
+	end
 	task.wait()
-	-- Worn paths: bridge -> crossroads -> lake / ruins / guardian grove
-	local function path(a: Vector3, b: Vector3)
-		local d = b - a
-		local n = math.ceil(d.Magnitude / 10)
-		for i = 0, n do
-			local p = a + d * (i / n)
+	-- Worn stone paths: dirt border, stone tiles in the middle
+	for i, p in PATH_PTS do
+		local y = forestHeight(p.X, p.Z)
+		Terrain:FillCylinder(CFrame.new(p.X, y - 0.6, p.Z), 1.5, 10, Enum.Material.Ground)
+		Terrain:FillCylinder(CFrame.new(p.X, y - 0.5, p.Z), 1.6, 6.5, Enum.Material.Pavement)
+		if i % 100 == 0 then
+			task.wait()
+		end
+	end
+	for _, c in CLEARINGS do
+		local q = c[1] :: Vector3
+		if q ~= LAKE then
 			Terrain:FillCylinder(
-				CFrame.new(p.X, forestHeight(p.X, p.Z) - 0.6, p.Z),
-				1.5,
-				9,
-				Enum.Material.Ground
+				CFrame.new(q.X, forestHeight(q.X, q.Z) - 1, q.Z),
+				2,
+				(c[2] :: number) * 0.7,
+				Enum.Material.Grass
 			)
 		end
-		task.wait()
 	end
-	local cross = polar(750, 0)
-	path(Vector3.new(BRIDGE_X + 10, 0, 0), cross)
-	path(cross, LAKE + (cross - LAKE).Unit * (LAKE_R + 30))
-	path(cross, RUINS)
-	path(cross, GROVE - Vector3.new(GROVE_R + 40, 0, 0))
 end
 
--- Prop placement: library model if available, else part placeholder
+-- Prop placement from ServerStorage.PropLibrary (Model named after the prop kind)
 local function libraryModel(kind: string): Model?
 	local lib = ServerStorage:FindFirstChild("PropLibrary")
 	local m = lib and lib:FindFirstChild(kind)
@@ -202,94 +272,6 @@ local function addTrunkCollider(m: Model, base: CFrame, radius: number, height: 
 	}, m)
 end
 
-local function placeholderTree(kind: string, base: CFrame, scale: number, m: Model)
-	local trunkH = (kind == "Willow" and 30 or 40) * scale
-	local trunk = part({
-		Name = "Trunk",
-		Size = Vector3.new(5 * scale, trunkH, 5 * scale),
-		CFrame = base * CFrame.new(0, trunkH / 2 - 1, 0),
-		Color = Color3.fromRGB(110, 72, 52),
-		Material = Enum.Material.Wood,
-		CanCollide = true,
-	}, m)
-	local leafColor = kind == "Willow" and Color3.fromRGB(96, 150, 140) or Color3.fromRGB(70, 128, 72)
-	for _ = 1, (kind == "Willow" and 6 or 5) do
-		local off = Vector3.new(RNG:NextNumber(-8, 8), RNG:NextNumber(-2, 4), RNG:NextNumber(-8, 8)) * scale
-		local size = Vector3.new(RNG:NextNumber(10, 16), RNG:NextNumber(7, 10), RNG:NextNumber(10, 16))
-			* scale
-		if kind == "Willow" then
-			size = Vector3.new(size.X * 0.7, size.Y * 2, size.Z * 0.7)
-			off -= Vector3.new(0, size.Y * 0.3, 0)
-		end
-		part({
-			Name = "Foliage",
-			Size = size,
-			CFrame = CFrame.new(trunk.Position + Vector3.new(0, trunkH / 2, 0) + off)
-				* CFrame.Angles(RNG:NextNumber(-0.4, 0.4), RNG:NextNumber(0, 6.28), RNG:NextNumber(-0.4, 0.4)),
-			Color = leafColor,
-			CanCollide = false, -- D036
-			CanTouch = false,
-		}, m)
-	end
-end
-
-local function placeholderRock(base: CFrame, scale: number, m: Model)
-	for i = 1, 3 do
-		local s = Vector3.new(RNG:NextNumber(8, 14), RNG:NextNumber(7, 12), RNG:NextNumber(8, 14)) * scale / i
-		part({
-			Name = "Rock",
-			Size = s,
-			CFrame = base
-				* CFrame.new(RNG:NextNumber(-4, 4) * scale, s.Y / 2 - 1, RNG:NextNumber(-4, 4) * scale)
-				* CFrame.Angles(RNG:NextNumber(-0.3, 0.3), RNG:NextNumber(0, 6.28), RNG:NextNumber(-0.3, 0.3)),
-			Color = Color3.fromRGB(128, 112, 150),
-			Material = Enum.Material.Slate,
-		}, m)
-	end
-end
-
-local function placeholderArch(base: CFrame, m: Model)
-	local stone = Color3.fromRGB(128, 118, 145)
-	local glow = Color3.fromRGB(180, 120, 255)
-	part({
-		Name = "PillarL",
-		Size = Vector3.new(5, 22, 5),
-		CFrame = base * CFrame.new(-9, 11, 0),
-		Color = stone,
-		Material = Enum.Material.Slate,
-	}, m)
-	part({
-		Name = "PillarR",
-		Size = Vector3.new(5, 22, 5),
-		CFrame = base * CFrame.new(9, 11, 0),
-		Color = stone,
-		Material = Enum.Material.Slate,
-	}, m)
-	part({
-		Name = "Lintel",
-		Size = Vector3.new(24, 4, 5),
-		CFrame = base * CFrame.new(0, 23, 0),
-		Color = stone,
-		Material = Enum.Material.Slate,
-	}, m)
-	part({
-		Name = "RuneL",
-		Size = Vector3.new(2, 5, 0.3),
-		CFrame = base * CFrame.new(-9, 12, -2.6),
-		Color = glow,
-		Material = Enum.Material.Neon,
-		CanCollide = false,
-	}, m)
-	part({
-		Name = "RuneR",
-		Size = Vector3.new(2, 5, 0.3),
-		CFrame = base * CFrame.new(9, 12, -2.6),
-		Color = glow,
-		Material = Enum.Material.Neon,
-		CanCollide = false,
-	}, m)
-end
-
 -- Collision per prop kind (D036): "trunk" = mesh non-colliding + invisible trunk collider,
 -- "none" = walk-through foliage, anything else = full mesh collision.
 local COLLISION: { [string]: string } = {
@@ -302,9 +284,10 @@ local COLLISION: { [string]: string } = {
 }
 
 -- kind = a Model name in ServerStorage.PropLibrary. base = ground contact frame. scale = 1 nominal.
+-- Library attributes: NominalHeight (studs), Stretch (horizontal factor: <1 = slimmer, taller-looking),
+-- TrunkRadius / TrunkHeight (trunk collider at scale 1).
 local function placeProp(kind: string, base: CFrame, scale: number, parent: Instance): Model
-	-- Until a BroadTree model exists, the willow stands in for it
-	local src = libraryModel(kind) or (if kind == "BroadTree" then libraryModel("Willow") else nil)
+	local src = libraryModel(kind)
 	local m: Model
 	if src then
 		m = src:Clone()
@@ -312,6 +295,17 @@ local function placeProp(kind: string, base: CFrame, scale: number, parent: Inst
 		local _, size = src:GetBoundingBox()
 		m:ScaleTo(m:GetScale() * (target * scale) / size.Y)
 		m:PivotTo(base.Rotation + base.Position)
+		local stretch = (src:GetAttribute("Stretch") :: number?) or 1
+		if stretch ~= 1 then
+			local piv = m:GetPivot()
+			for _, d in m:GetDescendants() do
+				if d:IsA("BasePart") then
+					local rel = piv:ToObjectSpace(d.CFrame)
+					d.Size = Vector3.new(d.Size.X * stretch, d.Size.Y, d.Size.Z * stretch)
+					d.CFrame = piv * CFrame.new(rel.X * stretch, rel.Y, rel.Z * stretch) * rel.Rotation
+				end
+			end
+		end
 		local cf, s2 = m:GetBoundingBox()
 		local bottom = Vector3.new(cf.Position.X, cf.Position.Y - s2.Y / 2 + 0.5, cf.Position.Z)
 		m:PivotTo(m:GetPivot() + (base.Position - bottom))
@@ -333,13 +327,6 @@ local function placeProp(kind: string, base: CFrame, scale: number, parent: Inst
 	else
 		m = Instance.new("Model")
 		placeholder(m)
-		if kind == "Willow" or kind == "BroadTree" then
-			placeholderTree(kind, base, scale, m)
-		elseif kind == "RockLarge" then
-			placeholderRock(base, scale, m)
-		elseif kind == "RuneArch" then
-			placeholderArch(base, m)
-		end -- other kinds: empty marker model until the library has them
 	end
 	m.Name = kind
 	m.Parent = parent
@@ -504,120 +491,389 @@ function Blockout.hub(world: Instance)
 	spawn.Parent = hub
 end
 
+-- Enchanted Forest layout (owner, pass 4): an ancient closed canopy you walk under.
+-- Deep old groves (overlapping crowns hide the sky), tree-lined avenues arching over the stone paths,
+-- sunlit clearings at every POI, elder landmark trees, willows ringing the lake, thinner trees near the hub.
 function Blockout.forest(world: Instance)
 	local forest = folder("EnchantedForest", world)
 	local props = folder("Props", forest)
-	local function nearPath(p: Vector3): boolean
-		return math.abs(p.Z) < 18 and p.X < 760
-	end
-	local function blocked(p: Vector3): boolean
-		return (p - LAKE).Magnitude < LAKE_R + 25
-			or (p - GROVE).Magnitude < GROVE_R + 15
-			or (p - RUINS).Magnitude < 90
-			or nearPath(p)
-	end
-	local function scatter(
-		kind: string,
-		n: number,
-		attempts: number,
-		margin: number,
-		minScale: number,
-		maxScale: number,
-		accept: (Vector3) -> boolean,
-		into: Instance
-	)
-		local placed = 0
-		for _ = 1, attempts do
-			if placed >= n then
-				break
+	local trees = folder("Trees", forest)
+	local cavePos = LAKE + polar(LAKE_R + 45, 40)
+
+	-- Tree footprint hash so crowns overlap but trunks never crowd
+	local occ: { [string]: { { any } } } = {}
+	local OCELL = 60
+	local function free(p: Vector3, rad: number): boolean
+		local cx, cz = p.X // OCELL, p.Z // OCELL
+		for dx = -2, 2 do
+			for dz = -2, 2 do
+				local l = occ[`{cx + dx},{cz + dz}`]
+				if l then
+					for _, o in l do
+						local q = o[1] :: Vector3
+						if math.sqrt((p.X - q.X) ^ 2 + (p.Z - q.Z) ^ 2) < rad + (o[2] :: number) then
+							return false
+						end
+					end
+				end
 			end
-			local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
-			if inForestWedge(p.X, p.Z, margin) and not blocked(p) and accept(p) then
-				local base = CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z)
-					* CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0)
-				placeProp(kind, base, RNG:NextNumber(minScale, maxScale), into)
-				placed += 1
-				if placed % 40 == 0 then
-					task.wait()
+		end
+		return true
+	end
+	local placedTrees: { { any } } = {}
+	local function tree(kind: string, p: Vector3, scale: number, rad: number): Model?
+		if not free(p, rad) then
+			return nil
+		end
+		local k = `{p.X // OCELL},{p.Z // OCELL}`
+		occ[k] = occ[k] or {}
+		table.insert(occ[k], { p, rad })
+		local m = placeProp(
+			kind,
+			CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+			scale,
+			trees
+		)
+		table.insert(placedTrees, { p, scale })
+		if #placedTrees % 30 == 0 then
+			task.wait()
+		end
+		return m
+	end
+
+	-- 1. Elder trees: huge landmarks framing the crossroads, ruins, lake and the guardian gate
+	local ELDERS = {
+		CROSS + Vector3.new(40, 0, 95),
+		CROSS + Vector3.new(-30, 0, -100),
+		RUINS + polar(150, 200),
+		LAKE + polar(LAKE_R + 95, 150),
+		GATE + Vector3.new(-20, 0, 115),
+		GATE + Vector3.new(-20, 0, -115),
+		polar(1330, -4),
+		polar(1650, 30),
+		polar(1620, -32),
+		polar(920, 37),
+	}
+	for _, p in ELDERS do
+		if inForestWedge(p.X, p.Z, 40) and distToPath(p) > 30 and not inClearing(p, 10) then
+			local m = tree("BroadTree", p, RNG:NextNumber(1.55, 1.75), 38)
+			if m then
+				m:SetAttribute("Elder", true)
+			end
+		end
+	end
+	-- 2. Willows ringing the lake (leave the path end and the cave mouth open)
+	for deg = 0, 359, 11 do
+		local p = LAKE + polar(LAKE_R + RNG:NextNumber(18, 48), deg + RNG:NextNumber(-4, 4))
+		if distToPath(p) > 16 and (p - cavePos).Magnitude > 55 and inForestWedge(p.X, p.Z, 20) then
+			tree("Willow", p, RNG:NextNumber(0.85, 1.2), 17)
+		end
+	end
+	-- 3. Avenues: paired trees on both path sides so the crowns arch over the stones
+	for _, pth in PATHS do
+		local n = math.ceil(((pth[2] - pth[1]).Magnitude + (pth[3] - pth[2]).Magnitude) / 38)
+		for i = 1, n - 1 do
+			local t = i / n
+			local p = bezier(pth, t)
+			local tan = (pth[1] * (-2 * (1 - t)) + pth[2] * (2 - 4 * t) + pth[3] * (2 * t)).Unit
+			local side = Vector3.new(-tan.Z, 0, tan.X)
+			for _, s in { 1, -1 } do
+				local q = p + side * s * RNG:NextNumber(24, 30) + tan * RNG:NextNumber(-6, 6)
+				if
+					inForestWedge(q.X, q.Z, 20)
+					and not inClearing(q, 10)
+					and q.Magnitude > 560
+					and distToPath(q) > 18
+				then
+					tree("BroadTree", q, RNG:NextNumber(0.95, 1.15), 18)
 				end
 			end
 		end
 	end
-	local function inGrove(p: Vector3): boolean
-		return RNG:NextNumber() < groveDensity(p.X, p.Z)
-	end
-	local nearLake = function(p: Vector3): boolean
-		return (p - LAKE).Magnitude < LAKE_R + 220
-	end
-	-- Ancient trees (owner: ~2x bigger, they must feel old): broad trees in groves, willows around the lake
-	scatter("Willow", 70, 6000, 30, 0.85, 1.25, nearLake, props)
-	scatter("BroadTree", 420, 20000, 30, 0.8, 1.3, function(p)
-		return not nearLake(p) and inGrove(p)
-	end, props)
-	-- Undergrowth: bushes and ferns mostly inside groves, a few in clearings
-	scatter("Bush", 380, 8000, 15, 0.7, 1.4, function(p)
-		return inGrove(p) or RNG:NextNumber() < 0.15
-	end, props)
-	scatter("Fern", 500, 8000, 10, 0.7, 1.5, function(p)
-		return inGrove(p) or RNG:NextNumber() < 0.2
-	end, props)
-	task.wait()
-	-- Fallen logs, rocks, toxic gas mushrooms (hazard, tagged for the combat system)
-	scatter("LogMossy", 60, 3000, 20, 0.8, 1.4, inGrove, props)
-	scatter("RockLarge", 120, 3000, 20, 0.6, 1.6, function()
-		return true
-	end, props)
-	local hazards = folder("ToxicMushrooms", forest)
-	scatter("ToxicMushroom", 24, 3000, 30, 0.8, 1.3, function(p)
-		return (p - Vector3.new(BRIDGE_X, 0, 0)).Magnitude > 250 -- none right at the entrance
-	end, hazards)
-	for _, m in hazards:GetChildren() do
-		m:SetAttribute("Hazard", "ToxicGas")
-	end
-	-- Golden Apple trees = the forest's food gathering points, near paths and clearings
-	local food = folder("GoldenAppleTrees", forest)
-	scatter("GoldenAppleTree", 12, 4000, 40, 0.9, 1.1, function(p)
-		return groveDensity(p.X, p.Z) < 0.4
-	end, food)
-	for _, m in food:GetChildren() do
-		m:SetAttribute("GatherNode", "GoldenApple")
-	end
-	task.wait()
-	-- Glow mushrooms (1 in 4 carries a light)
-	local shrooms = folder("Mushrooms", forest)
-	for i = 1, 600 do
+	-- 4. Deep groves: Poisson-style fill, glades left open where groveDensity is low, thinner near the hub
+	for _ = 1, 60000 do
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
-		if inForestWedge(p.X, p.Z, 10) and (p - LAKE).Magnitude > LAKE_R + 5 then
-			local y = forestHeight(p.X, p.Z)
-			part({
-				Name = "Stem",
-				Size = Vector3.new(0.6, 2, 0.6),
-				Position = Vector3.new(p.X, y + 1, p.Z),
-				Color = Color3.fromRGB(235, 220, 245),
-				CanCollide = false,
-			}, shrooms)
-			local cap = part({
-				Name = "Cap",
-				Shape = Enum.PartType.Ball,
-				Size = Vector3.new(2.4, 1.2, 2.4),
-				Position = Vector3.new(p.X, y + 2.2, p.Z),
-				Color = Color3.fromRGB(176, 110, 255),
-				Material = Enum.Material.Neon,
-				CanCollide = false,
-			}, shrooms)
-			if i % 4 == 0 then
-				local l = Instance.new("PointLight")
-				l.Color = Color3.fromRGB(170, 110, 255)
-				l.Range = 12
-				l.Brightness = 1.2
-				l.Parent = cap
+		if
+			inForestWedge(p.X, p.Z, 25)
+			and groveDensity(p.X, p.Z) > 0.15
+			and not inClearing(p, 15)
+			and distToPath(p) > 22
+		then
+			local edge = math.clamp((p.Magnitude - 560) / 220, 0, 1)
+			local sc = RNG:NextNumber(0.85, 1.25)
+			tree("BroadTree", p, sc, 21 * sc * (1 + (1 - edge) * 1.5))
+		end
+	end
+	task.wait()
+
+	-- Golden Apple trees: three in each sunlit apple glade (food gathering points)
+	local food = folder("GoldenAppleTrees", forest)
+	for _, c in APPLE_CLEARINGS do
+		for k = 0, 2 do
+			local p = c + polar(RNG:NextNumber(14, 26), k * 120 + RNG:NextNumber(-20, 20))
+			local m = placeProp(
+				"GoldenAppleTree",
+				CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+				RNG:NextNumber(0.9, 1.1),
+				food
+			)
+			m:SetAttribute("GatherNode", "GoldenApple")
+		end
+	end
+
+	-- Undergrowth and floor props
+	local function scatter(
+		kind: string,
+		n: number,
+		attempts: number,
+		minScale: number,
+		maxScale: number,
+		accept: (Vector3) -> boolean,
+		into: Instance
+	): { Model }
+		local out = {}
+		for _ = 1, attempts do
+			if #out >= n then
+				break
+			end
+			local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+			if
+				inForestWedge(p.X, p.Z, 12)
+				and distToPath(p) > 9
+				and (p - LAKE).Magnitude > LAKE_R + 8
+				and (p - GROVE).Magnitude > GROVE_R + 10
+				and accept(p)
+			then
+				table.insert(
+					out,
+					placeProp(
+						kind,
+						CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+						RNG:NextNumber(minScale, maxScale),
+						into
+					)
+				)
+				if #out % 50 == 0 then
+					task.wait()
+				end
 			end
 		end
-		if i % 150 == 0 then
+		return out
+	end
+	local function deep(p: Vector3): boolean
+		return groveDensity(p.X, p.Z) > 0.3 and not inClearing(p, 0)
+	end
+	local function groveEdge(p: Vector3): boolean
+		local g = groveDensity(p.X, p.Z)
+		return (g > 0.12 and g < 0.45) or distToPath(p) < 30
+	end
+	scatter("Fern", 750, 12000, 0.8, 1.6, deep, props)
+	scatter("Bush", 420, 12000, 0.7, 1.4, groveEdge, props)
+	scatter("LogMossy", 70, 4000, 0.9, 1.6, deep, props)
+	scatter("RockLarge", 110, 4000, 0.5, 1.5, function(p)
+		return not inClearing(p, 0) or RNG:NextNumber() < 0.2
+	end, props)
+	for deg = 0, 359, 23 do
+		local p = LAKE + polar(LAKE_R + RNG:NextNumber(2, 10), deg + RNG:NextNumber(-6, 6))
+		if distToPath(p) > 14 then
+			placeProp(
+				"RockLarge",
+				CFrame.new(p.X, -0.5, p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+				RNG:NextNumber(0.3, 0.7),
+				props
+			)
+		end
+	end
+	local hazards = folder("ToxicMushrooms", forest)
+	for _, m in
+		scatter("ToxicMushroom", 24, 4000, 0.8, 1.3, function(p)
+			return deep(p) and (p - Vector3.new(BRIDGE_X, 0, 0)).Magnitude > 250 -- none at the entrance
+		end, hazards)
+	do
+		m:SetAttribute("Hazard", "ToxicGas")
+	end
+	task.wait()
+
+	-- Glow mushrooms clustered at the roots of ~35% of the trees (1 in 6 carries a light)
+	local shrooms = folder("Mushrooms", forest)
+	local count = 0
+	for i, t in placedTrees do
+		if RNG:NextNumber() < 0.35 then
+			local p0 = t[1] :: Vector3
+			local sc = t[2] :: number
+			local ang = RNG:NextNumber(0, 6.28)
+			for _ = 1, RNG:NextInteger(3, 6) do
+				local a = ang + RNG:NextNumber(-0.6, 0.6)
+				local d = 6.5 * sc + RNG:NextNumber(0, 6)
+				local p = p0 + Vector3.new(math.cos(a) * d, 0, math.sin(a) * d)
+				local y = forestHeight(p.X, p.Z)
+				local h = RNG:NextNumber(1.2, 3)
+				part({
+					Name = "Stem",
+					Size = Vector3.new(0.25 * h + 0.2, h, 0.25 * h + 0.2),
+					Position = Vector3.new(p.X, y + h / 2, p.Z),
+					Color = Color3.fromRGB(235, 220, 245),
+					CanCollide = false,
+					CastShadow = false,
+				}, shrooms)
+				local cap = part({
+					Name = "Cap",
+					Shape = Enum.PartType.Ball,
+					Size = Vector3.new(1.4 * h, 0.6 * h, 1.4 * h),
+					Position = Vector3.new(p.X, y + h, p.Z),
+					Color = Color3.fromRGB(176, 110, 255),
+					Material = Enum.Material.Neon,
+					CanCollide = false,
+					CastShadow = false,
+				}, shrooms)
+				count += 1
+				if count % 6 == 0 then
+					local l = Instance.new("PointLight")
+					l.Color = Color3.fromRGB(170, 110, 255)
+					l.Range = 10
+					l.Brightness = 1
+					l.Parent = cap
+				end
+			end
+		end
+		if i % 100 == 0 then
 			task.wait()
 		end
 	end
-	-- Lotus and lily pads floating on the lake (surface y = 0)
+
+	-- Sun shafts through the canopy gaps (camera-facing beams, angled along the sun)
+	local shafts = folder("LightShafts", forest)
+	local holder = part({
+		Name = "ShaftAnchor",
+		Size = Vector3.one,
+		Position = Vector3.zero,
+		Transparency = 1,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+	}, shafts)
+	local sun = game:GetService("Lighting"):GetSunDirection()
+	if sun.Y < 0.35 then
+		sun = Vector3.new(sun.X, 0.35, sun.Z).Unit
+	end
+	local function shaft(p: Vector3, w: number)
+		local y = forestHeight(p.X, p.Z)
+		local a0 = Instance.new("Attachment")
+		a0.Position = Vector3.new(p.X, y, p.Z)
+		a0.Parent = holder
+		local a1 = Instance.new("Attachment")
+		a1.Position = Vector3.new(p.X, y, p.Z) + sun * (115 / sun.Y)
+		a1.Parent = holder
+		local b = Instance.new("Beam")
+		b.Attachment0 = a0
+		b.Attachment1 = a1
+		b.Width0 = w * 0.8
+		b.Width1 = w
+		b.FaceCamera = true
+		b.Segments = 1
+		b.LightEmission = 1
+		b.LightInfluence = 0
+		b.Color = ColorSequence.new(Color3.fromRGB(255, 226, 170))
+		b.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.12, 0.84),
+			NumberSequenceKeypoint.new(0.75, 0.88),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		b.Parent = holder
+	end
+	local nShafts = 0
+	for _ = 1, 4000 do
+		if nShafts >= 110 then
+			break
+		end
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 30) and deep(p) and p.Magnitude > 600 then
+			shaft(p, RNG:NextNumber(6, 14))
+			nShafts += 1
+		end
+	end
+	for _, c in CLEARINGS do
+		local q = c[1] :: Vector3
+		if q ~= LAKE then
+			for _ = 1, 2 do
+				shaft(q + polar(RNG:NextNumber(0, (c[2] :: number) * 0.5), RNG:NextNumber(0, 360)), RNG:NextNumber(16, 26))
+			end
+		end
+	end
+
+	-- Ambience: fireflies under the canopy, rune sparkles at ruins and grove, mist on the lake
+	local fx = folder("Ambience", forest)
+	local function emitter(p: Vector3, size: Vector3, kind: string)
+		local box = part({
+			Name = kind,
+			Size = size,
+			Position = p,
+			Transparency = 1,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+		}, fx)
+		local e = Instance.new("ParticleEmitter")
+		e.Shape = Enum.ParticleEmitterShape.Box
+		e.LightInfluence = 0
+		if kind == "Fireflies" then
+			e.Rate = 4
+			e.Lifetime = NumberRange.new(4, 8)
+			e.Speed = NumberRange.new(0.3, 1)
+			e.SpreadAngle = Vector2.new(180, 180)
+			e.Size = NumberSequence.new(0.35)
+			e.Color = ColorSequence.new(Color3.fromRGB(230, 255, 140))
+			e.LightEmission = 1
+			e.Brightness = 4
+			e.Acceleration = Vector3.new(0, 0.2, 0)
+		elseif kind == "Sparkles" then
+			e.Rate = 5
+			e.Lifetime = NumberRange.new(3, 6)
+			e.Speed = NumberRange.new(0.5, 1.5)
+			e.SpreadAngle = Vector2.new(180, 180)
+			e.Size = NumberSequence.new(0.5)
+			e.Color = ColorSequence.new(Color3.fromRGB(190, 130, 255))
+			e.LightEmission = 1
+			e.Brightness = 3
+			e.Acceleration = Vector3.new(0, 0.6, 0)
+		else -- Mist
+			e.Texture = "rbxasset://textures/particles/smoke_main.dds"
+			e.Rate = 5
+			e.Lifetime = NumberRange.new(10, 14)
+			e.Speed = NumberRange.new(0.5, 1.5)
+			e.SpreadAngle = Vector2.new(180, 10)
+			e.Size = NumberSequence.new(24)
+			e.Color = ColorSequence.new(Color3.fromRGB(222, 212, 242))
+			e.LightEmission = 0.2
+			e.LightInfluence = 1
+			e.RotSpeed = NumberRange.new(-5, 5)
+		end
+		e.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.2, if kind == "Mist" then 0.85 else 0),
+			NumberSequenceKeypoint.new(0.8, if kind == "Mist" then 0.85 else 0),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		e.Parent = box
+	end
+	local nFlies = 0
+	for _ = 1, 3000 do
+		if nFlies >= 70 then
+			break
+		end
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 30) and deep(p) then
+			emitter(Vector3.new(p.X, forestHeight(p.X, p.Z) + 7, p.Z), Vector3.new(60, 10, 60), "Fireflies")
+			nFlies += 1
+		end
+	end
+	emitter(RUINS + Vector3.new(0, 8, 0), Vector3.new(140, 10, 140), "Sparkles")
+	emitter(Vector3.new(GROVE.X, forestHeight(GROVE.X, GROVE.Z) + 8, GROVE.Z), Vector3.new(160, 12, 160), "Sparkles")
+	emitter(LAKE + Vector3.new(0, 2, 0), Vector3.new(LAKE_R * 1.6, 2, LAKE_R * 1.6), "Mist")
+
+	-- Lotus floating on the lake (surface y = 0)
 	for _ = 1, 36 do
 		local a, r = RNG:NextNumber(0, 6.28), RNG:NextNumber(15, LAKE_R - 15)
 		placeProp(
@@ -629,13 +885,10 @@ function Blockout.forest(world: Instance)
 		)
 	end
 	-- Hidden lake cave entrance on the far shore, facing the lake (subregion POI)
-	local cavePos = LAKE + polar(LAKE_R + 45, 40)
+	local cy = forestHeight(cavePos.X, cavePos.Z)
 	local cave = placeProp(
 		"CaveEntrance",
-		CFrame.lookAt(
-			Vector3.new(cavePos.X, forestHeight(cavePos.X, cavePos.Z), cavePos.Z),
-			Vector3.new(LAKE.X, forestHeight(cavePos.X, cavePos.Z), LAKE.Z)
-		),
+		CFrame.lookAt(Vector3.new(cavePos.X, cy, cavePos.Z), Vector3.new(LAKE.X, cy, LAKE.Z)),
 		1,
 		forest
 	)
@@ -644,13 +897,12 @@ function Blockout.forest(world: Instance)
 	local chestPos = RUINS + polar(95, -60)
 	local chest = placeProp(
 		"ChestT1",
-		CFrame.new(chestPos.X, forestHeight(chestPos.X, chestPos.Z), chestPos.Z)
-			* CFrame.Angles(0, math.rad(120), 0),
+		CFrame.new(chestPos.X, forestHeight(chestPos.X, chestPos.Z), chestPos.Z) * CFrame.Angles(0, math.rad(120), 0),
 		1,
 		forest
 	)
 	chest:SetAttribute("ChestTier", 1)
-	-- Ruins: a small cluster of rune arches (very sparse architecture, GDD) plus 3 lone arches elsewhere
+	-- Ruins: a small cluster of rune arches plus 3 lone arches elsewhere
 	local ruins = folder("Ruins", forest)
 	for i = 0, 4 do
 		local p = RUINS + polar(RNG:NextNumber(20, 70), i * 72 + RNG:NextNumber(-15, 15))
@@ -804,40 +1056,66 @@ end
 
 function Blockout.lighting()
 	local Lighting = game:GetService("Lighting")
-	-- Animated terrain grass as base ground cover; palette nudged toward the reference sheets
+	-- Late-afternoon twilight (EnchantedForestReference1): low warm sun, violet haze, stars as it darkens
 	Terrain.Decoration = true
 	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(84, 138, 74))
-	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(66, 118, 84))
-	Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(128, 94, 112))
+	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(62, 110, 78))
+	Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(104, 84, 92))
+	Terrain:SetMaterialColor(Enum.Material.Pavement, Color3.fromRGB(128, 116, 144))
 	Terrain:SetMaterialColor(Enum.Material.Sand, Color3.fromRGB(176, 158, 150))
-	Lighting.ClockTime = 14.5
-	Lighting.Brightness = 2.4
-	Lighting.EnvironmentDiffuseScale = 0.6
+	Lighting.ClockTime = 16.4
+	Lighting.GeographicLatitude = 35
+	Lighting.Brightness = 2.2
+	Lighting.Ambient = Color3.fromRGB(70, 58, 96)
+	Lighting.OutdoorAmbient = Color3.fromRGB(128, 112, 170)
+	Lighting.ColorShift_Top = Color3.fromRGB(255, 196, 140)
+	Lighting.ColorShift_Bottom = Color3.fromRGB(90, 70, 140)
+	Lighting.EnvironmentDiffuseScale = 0.5
 	Lighting.EnvironmentSpecularScale = 0.3
-	Lighting.OutdoorAmbient = Color3.fromRGB(150, 140, 170)
+	Lighting.ShadowSoftness = 0.3
 	local atm = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
-	atm.Density = 0.22
-	atm.Haze = 0.8
-	atm.Color = Color3.fromRGB(205, 198, 222)
-	atm.Decay = Color3.fromRGB(120, 108, 150)
+	atm.Density = 0.24
+	atm.Offset = 0.1
+	atm.Haze = 1.1
+	atm.Glare = 0.4
+	atm.Color = Color3.fromRGB(206, 186, 228)
+	atm.Decay = Color3.fromRGB(118, 84, 170)
 	atm.Parent = Lighting
+	local sky = Lighting:FindFirstChildOfClass("Sky")
+	if sky then
+		sky.StarCount = 3000
+		sky.CelestialBodiesShown = true
+		sky.SunAngularSize = 14
+	end
+	local rays = Lighting:FindFirstChildOfClass("SunRaysEffect")
+	if rays then
+		rays.Intensity = 0.12
+		rays.Spread = 0.7
+	end
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+	if bloom then
+		bloom.Intensity = 0.7
+		bloom.Size = 28
+		bloom.Threshold = 1.6
+	end
 	local cc = (
 		Lighting:FindFirstChild("WorldColor") or Instance.new("ColorCorrectionEffect")
 	) :: ColorCorrectionEffect
 	cc.Name = "WorldColor"
 	cc.Saturation = 0.15 -- owner: slightly more vivid
-	cc.Contrast = 0.05
+	cc.Contrast = 0.08
+	cc.TintColor = Color3.fromRGB(255, 244, 255)
 	cc.Parent = Lighting
 end
 
 function Blockout.build()
 	Blockout.clear()
 	local world = folder("World", workspace)
+	Blockout.lighting() -- first: the forest aims its sun shafts along the sun direction
 	Blockout.terrain()
 	Blockout.hub(world)
 	Blockout.forest(world)
 	Blockout.mapSchema(world)
-	Blockout.lighting()
 	return world
 end
 
