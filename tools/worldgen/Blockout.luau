@@ -463,7 +463,7 @@ function Blockout.forest(world: Instance)
 	part({
 		Name = "BossGate",
 		Size = Vector3.new(2, 16, 22),
-		Position = Vector3.new(1048, gy + 8, -40),
+		Position = Vector3.new(918, gy + 8, -40),
 		Color = Color3.fromRGB(170, 110, 255),
 		Material = Enum.Material.ForceField,
 		CanCollide = false,
