@@ -571,13 +571,13 @@ function Blockout.forest(world: Instance)
 	end
 	-- 3. Avenues: paired trees on both path sides so the crowns arch over the stones
 	for _, pth in PATHS do
-		local n = math.ceil(((pth[2] - pth[1]).Magnitude + (pth[3] - pth[2]).Magnitude) / 38)
+		local n = math.ceil(((pth[2] - pth[1]).Magnitude + (pth[3] - pth[2]).Magnitude) / 70)
 		for i = 1, n - 1 do
 			local t = i / n
 			local p = bezier(pth, t)
 			local tan = (pth[1] * (-2 * (1 - t)) + pth[2] * (2 - 4 * t) + pth[3] * (2 * t)).Unit
 			local side = Vector3.new(-tan.Z, 0, tan.X)
-			for _, s in { 1, -1 } do
+			for _, s in { if i % 2 == 0 then 1 else -1 } do
 				local q = p + side * s * RNG:NextNumber(24, 30) + tan * RNG:NextNumber(-6, 6)
 				if
 					inForestWedge(q.X, q.Z, 20)
@@ -595,13 +595,13 @@ function Blockout.forest(world: Instance)
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
 		if
 			inForestWedge(p.X, p.Z, 25)
-			and groveDensity(p.X, p.Z) > 0.15
+			and groveDensity(p.X, p.Z) > 0.42
 			and not inClearing(p, 15)
 			and distToPath(p) > 22
 		then
 			local edge = math.clamp((p.Magnitude - 560) / 220, 0, 1)
 			local sc = RNG:NextNumber(0.85, 1.25)
-			tree("BroadTree", p, sc, 21 * sc * (1 + (1 - edge) * 1.5))
+			tree("BroadTree", p, sc, 34 * sc * (1 + (1 - edge) * 1.5))
 		end
 	end
 	task.wait()
@@ -727,7 +727,7 @@ function Blockout.forest(world: Instance)
 					CastShadow = false,
 				}, shrooms)
 				count += 1
-				if count % 6 == 0 then
+				if count % 3 == 0 then
 					local l = Instance.new("PointLight")
 					l.Color = Color3.fromRGB(170, 110, 255)
 					l.Range = 10
@@ -776,8 +776,8 @@ function Blockout.forest(world: Instance)
 		b.Color = ColorSequence.new(Color3.fromRGB(255, 226, 170))
 		b.Transparency = NumberSequence.new({
 			NumberSequenceKeypoint.new(0, 1),
-			NumberSequenceKeypoint.new(0.12, 0.84),
-			NumberSequenceKeypoint.new(0.75, 0.88),
+			NumberSequenceKeypoint.new(0.12, 0.7),
+			NumberSequenceKeypoint.new(0.75, 0.76),
 			NumberSequenceKeypoint.new(1, 1),
 		})
 		b.Parent = holder
@@ -789,7 +789,7 @@ function Blockout.forest(world: Instance)
 		end
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
 		if inForestWedge(p.X, p.Z, 30) and deep(p) and p.Magnitude > 600 then
-			shaft(p, RNG:NextNumber(6, 14))
+			shaft(p, RNG:NextNumber(10, 20))
 			nShafts += 1
 		end
 	end
@@ -826,7 +826,7 @@ function Blockout.forest(world: Instance)
 			e.Size = NumberSequence.new(0.35)
 			e.Color = ColorSequence.new(Color3.fromRGB(230, 255, 140))
 			e.LightEmission = 1
-			e.Brightness = 4
+			e.Brightness = 6
 			e.Acceleration = Vector3.new(0, 0.2, 0)
 		elseif kind == "Sparkles" then
 			e.Rate = 5
@@ -860,7 +860,7 @@ function Blockout.forest(world: Instance)
 	end
 	local nFlies = 0
 	for _ = 1, 3000 do
-		if nFlies >= 70 then
+		if nFlies >= 120 then
 			break
 		end
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
@@ -1000,6 +1000,183 @@ function Blockout.forest(world: Instance)
 	end
 end
 
+-- Glow pass (EnchantedForestReference1): violet root light, glyph standing stones, lake glow, dock lantern, motes
+function Blockout.glow(world: Instance)
+	local forest = world:FindFirstChild("EnchantedForest") :: Instance
+	local glow = folder("Glow", forest)
+	local VIOLET = Color3.fromRGB(176, 110, 255)
+	local function anchor(p: Vector3, name: string): Part
+		return part({
+			Name = name,
+			Size = Vector3.one,
+			Position = p,
+			Transparency = 1,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+		}, glow)
+	end
+	local function light(p: BasePart, color: Color3, range: number, brightness: number)
+		local l = Instance.new("PointLight")
+		l.Color = color
+		l.Range = range
+		l.Brightness = brightness
+		l.Parent = p
+	end
+	-- Violet light pooling at the roots of half the trees (all elders)
+	local trees = forest:FindFirstChild("Trees")
+	if trees then
+		for i, m in trees:GetChildren() do
+			local tc = m:FindFirstChild("TrunkCollider")
+			if tc and tc:IsA("BasePart") and (m:GetAttribute("Elder") or RNG:NextNumber() < 0.5) then
+				local base = tc.Position - Vector3.new(0, tc.Size.X / 2 - 4, 0)
+				light(anchor(base, "RootGlow"), VIOLET, if m:GetAttribute("Elder") then 40 else 22, 2)
+			end
+			if i % 100 == 0 then
+				task.wait()
+			end
+		end
+	end
+	-- Rune standing stones with glowing glyphs (placeholder until the owner's prop sheet)
+	local stones = folder("RuneStones", forest)
+	local function monolith(p: Vector3, h: number)
+		local y = forestHeight(p.X, p.Z)
+		local cf = CFrame.new(p.X, y + h / 2 - 1, p.Z)
+			* CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0)
+			* CFrame.Angles(RNG:NextNumber(-0.06, 0.06), 0, RNG:NextNumber(-0.06, 0.06))
+		local m = Instance.new("Model")
+		m.Name = "RuneStone"
+		placeholder(m)
+		part({
+			Name = "Stone",
+			Size = Vector3.new(h * 0.38, h, h * 0.22),
+			CFrame = cf,
+			Color = Color3.fromRGB(118, 108, 140),
+			Material = Enum.Material.Slate,
+		}, m)
+		for _, side in { 1, -1 } do
+			local face = h * 0.11 + 0.05
+			local g = part({
+				Name = "Glyph",
+				Size = Vector3.new(h * 0.21, h * 0.21, 0.2),
+				CFrame = cf * CFrame.new(0, h * 0.14, side * face) * CFrame.Angles(0, 0, math.rad(45)),
+				Color = VIOLET,
+				Material = Enum.Material.Neon,
+				CanCollide = false,
+				CastShadow = false,
+			}, m)
+			part({
+				Name = "GlyphCore",
+				Size = Vector3.new(h * 0.1, h * 0.1, 0.3),
+				CFrame = cf * CFrame.new(0, h * 0.14, side * face) * CFrame.Angles(0, 0, math.rad(45)),
+				Color = Color3.fromRGB(60, 40, 90),
+				CanCollide = false,
+				CastShadow = false,
+			}, m)
+			part({
+				Name = "GlyphLine",
+				Size = Vector3.new(h * 0.025, h * 0.34, 0.2),
+				CFrame = cf * CFrame.new(0, -h * 0.16, side * face),
+				Color = VIOLET,
+				Material = Enum.Material.Neon,
+				CanCollide = false,
+				CastShadow = false,
+			}, m)
+			if side == 1 then
+				light(g, VIOLET, h * 1.4, 3)
+			end
+		end
+		m.Parent = stones
+	end
+	for k = 0, 6 do
+		monolith(RUINS + polar(RNG:NextNumber(85, 105), k * 51 + RNG:NextNumber(-10, 10)), RNG:NextNumber(12, 22))
+	end
+	for k = 0, 2 do
+		monolith(GATE + Vector3.new(-k * 45, 0, 30), RNG:NextNumber(16, 24))
+		monolith(GATE + Vector3.new(-k * 45, 0, -30), RNG:NextNumber(16, 24))
+	end
+	for _, p in { polar(700, 22), polar(1100, -8), polar(1500, 4), polar(1380, 36), polar(800, -38) } do
+		if inForestWedge(p.X, p.Z, 20) and distToPath(p) > 14 then
+			monolith(p, RNG:NextNumber(10, 18))
+		end
+	end
+	-- Lake: violet glow on the water's edge, a wooden dock with a warm lantern at the path end
+	for deg = 0, 359, 45 do
+		light(anchor(LAKE + polar(LAKE_R - 6, deg) + Vector3.new(0, 2, 0), "LakeGlow"), VIOLET, 36, 1.5)
+	end
+	local dir = (CROSS - LAKE).Unit
+	local dock = Instance.new("Model")
+	dock.Name = "Dock"
+	placeholder(dock)
+	local d0 = LAKE + dir * (LAKE_R + 18)
+	local d1 = LAKE + dir * (LAKE_R - 28)
+	local mid = (d0 + d1) / 2
+	part({
+		Name = "Deck",
+		Size = Vector3.new(10, 1, (d0 - d1).Magnitude),
+		CFrame = CFrame.lookAt(mid + Vector3.new(0, 1.2, 0), d1 + Vector3.new(0, 1.2, 0)),
+		Color = Color3.fromRGB(122, 86, 62),
+		Material = Enum.Material.WoodPlanks,
+	}, dock)
+	for t = 0, 1, 0.25 do
+		for _, s in { 1, -1 } do
+			local q = d0:Lerp(d1, t) + Vector3.new(-dir.Z, 0, dir.X) * 4.5 * s
+			part({
+				Name = "Post",
+				Size = Vector3.new(1.2, 6, 1.2),
+				Position = q + Vector3.new(0, -1, 0),
+				Color = Color3.fromRGB(96, 68, 50),
+				Material = Enum.Material.Wood,
+			}, dock)
+		end
+	end
+	local lp = d0 + Vector3.new(-dir.Z, 0, dir.X) * 7
+	part({
+		Name = "LanternPost",
+		Size = Vector3.new(1, 10, 1),
+		Position = lp + Vector3.new(0, 5, 0),
+		Color = Color3.fromRGB(96, 68, 50),
+		Material = Enum.Material.Wood,
+	}, dock)
+	local lamp = part({
+		Name = "Lantern",
+		Size = Vector3.new(1.6, 2.2, 1.6),
+		Position = lp + Vector3.new(0, 10.4, 0),
+		Color = Color3.fromRGB(255, 190, 110),
+		Material = Enum.Material.Neon,
+		CanCollide = false,
+	}, dock)
+	light(lamp, Color3.fromRGB(255, 180, 110), 28, 2.5)
+	dock.Parent = forest
+	-- Floating glow motes everywhere in the forest (violet and gold)
+	for k = 1, 80 do
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 30) then
+			local box = anchor(Vector3.new(p.X, forestHeight(p.X, p.Z) + 14, p.Z), "Motes")
+			box.Size = Vector3.new(80, 24, 80)
+			local e = Instance.new("ParticleEmitter")
+			e.Shape = Enum.ParticleEmitterShape.Box
+			e.Rate = 3
+			e.Lifetime = NumberRange.new(5, 9)
+			e.Speed = NumberRange.new(0.2, 0.8)
+			e.SpreadAngle = Vector2.new(180, 180)
+			e.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(0.5, 0.45), NumberSequenceKeypoint.new(1, 0.2) })
+			e.Color = ColorSequence.new(if k % 3 == 0 then Color3.fromRGB(255, 214, 140) else Color3.fromRGB(196, 140, 255))
+			e.LightEmission = 1
+			e.LightInfluence = 0
+			e.Brightness = 5
+			e.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.25, 0),
+				NumberSequenceKeypoint.new(0.75, 0),
+				NumberSequenceKeypoint.new(1, 1),
+			})
+			e.Parent = box
+		end
+	end
+end
+
 function Blockout.mapSchema(world: Instance)
 	local schema = folder("MapSchema", world)
 	local blue, yellow, red =
@@ -1056,55 +1233,58 @@ end
 
 function Blockout.lighting()
 	local Lighting = game:GetService("Lighting")
-	-- Late-afternoon twilight (EnchantedForestReference1): low warm sun, violet haze, stars as it darkens
+	-- Dusk (EnchantedForestReference1): low warm sun, violet sky and haze, strong bloom so neon and runes glow
 	Terrain.Decoration = true
-	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(84, 138, 74))
-	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(62, 110, 78))
+	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(96, 150, 82))
+	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(74, 124, 88))
 	Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(104, 84, 92))
 	Terrain:SetMaterialColor(Enum.Material.Pavement, Color3.fromRGB(128, 116, 144))
 	Terrain:SetMaterialColor(Enum.Material.Sand, Color3.fromRGB(176, 158, 150))
-	Lighting.ClockTime = 16.4
+	Lighting.ClockTime = 17.2
 	Lighting.GeographicLatitude = 35
-	Lighting.Brightness = 2.2
-	Lighting.Ambient = Color3.fromRGB(70, 58, 96)
-	Lighting.OutdoorAmbient = Color3.fromRGB(128, 112, 170)
-	Lighting.ColorShift_Top = Color3.fromRGB(255, 196, 140)
-	Lighting.ColorShift_Bottom = Color3.fromRGB(90, 70, 140)
-	Lighting.EnvironmentDiffuseScale = 0.5
-	Lighting.EnvironmentSpecularScale = 0.3
-	Lighting.ShadowSoftness = 0.3
+	Lighting.Brightness = 2.6
+	Lighting.ExposureCompensation = 0.35
+	Lighting.Ambient = Color3.fromRGB(118, 96, 168)
+	Lighting.OutdoorAmbient = Color3.fromRGB(165, 138, 210)
+	Lighting.ColorShift_Top = Color3.fromRGB(255, 190, 150)
+	Lighting.ColorShift_Bottom = Color3.fromRGB(110, 80, 170)
+	Lighting.EnvironmentDiffuseScale = 0.6
+	Lighting.EnvironmentSpecularScale = 0.4
+	Lighting.ShadowSoftness = 0.4
 	local atm = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
-	atm.Density = 0.24
-	atm.Offset = 0.1
-	atm.Haze = 1.1
-	atm.Glare = 0.4
-	atm.Color = Color3.fromRGB(206, 186, 228)
-	atm.Decay = Color3.fromRGB(118, 84, 170)
+	atm.Density = 0.27
+	atm.Offset = 0.15
+	atm.Haze = 1.5
+	atm.Glare = 1.2
+	atm.Color = Color3.fromRGB(196, 156, 246)
+	atm.Decay = Color3.fromRGB(128, 84, 200)
 	atm.Parent = Lighting
 	local sky = Lighting:FindFirstChildOfClass("Sky")
 	if sky then
-		sky.StarCount = 3000
+		sky.StarCount = 5000
 		sky.CelestialBodiesShown = true
-		sky.SunAngularSize = 14
+		sky.SunAngularSize = 18
+		sky.MoonAngularSize = 14
 	end
 	local rays = Lighting:FindFirstChildOfClass("SunRaysEffect")
 	if rays then
-		rays.Intensity = 0.12
-		rays.Spread = 0.7
+		rays.Intensity = 0.2
+		rays.Spread = 0.8
 	end
 	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
 	if bloom then
-		bloom.Intensity = 0.7
-		bloom.Size = 28
-		bloom.Threshold = 1.6
+		bloom.Intensity = 1.3
+		bloom.Size = 40
+		bloom.Threshold = 0.95
 	end
 	local cc = (
 		Lighting:FindFirstChild("WorldColor") or Instance.new("ColorCorrectionEffect")
 	) :: ColorCorrectionEffect
 	cc.Name = "WorldColor"
-	cc.Saturation = 0.15 -- owner: slightly more vivid
-	cc.Contrast = 0.08
-	cc.TintColor = Color3.fromRGB(255, 244, 255)
+	cc.Saturation = 0.25
+	cc.Contrast = 0.1
+	cc.Brightness = 0.02
+	cc.TintColor = Color3.fromRGB(238, 226, 255)
 	cc.Parent = Lighting
 end
 
@@ -1115,6 +1295,7 @@ function Blockout.build()
 	Blockout.terrain()
 	Blockout.hub(world)
 	Blockout.forest(world)
+	Blockout.glow(world)
 	Blockout.mapSchema(world)
 	return world
 end
