@@ -157,6 +157,9 @@ function Blockout.terrain()
 	Terrain:FillCylinder(CFrame.new(LAKE.X, 4, LAKE.Z), 50, LAKE_R, Enum.Material.Air)
 	Terrain:FillCylinder(CFrame.new(LAKE.X, -16, LAKE.Z), 4, LAKE_R, Enum.Material.Mud)
 	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water) -- surface at y=0
+	-- Top 4-stud voxel layer must be cleared first or the shore sand stays on top of the water
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -2, LAKE.Z), 4, LAKE_R - 2, Enum.Material.Air)
+	Terrain:FillCylinder(CFrame.new(LAKE.X, -2, LAKE.Z), 4, LAKE_R - 2, Enum.Material.Water)
 	task.wait()
 	-- Worn paths: bridge -> crossroads -> lake / ruins / guardian grove
 	local function path(a: Vector3, b: Vector3)
