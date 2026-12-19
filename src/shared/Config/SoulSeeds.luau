@@ -28,4 +28,17 @@ SoulSeeds.X5Event = table.freeze({
 	RandomChancePerHour = 0.15,
 })
 
+-- Soul Strands (the Hatchery): presses needed to crack a ready seed open, by rarity (dan 2026-12-19).
+SoulSeeds.CrackPresses = table.freeze({
+	Common = 2,
+	Uncommon = 3,
+	Rare = 4,
+	Epic = 5,
+	Legendary = 6,
+	Mythic = 7,
+	Secret = 8,
+}) :: { [string]: number }
+SoulSeeds.StrandReachStuds = 12
+SoulSeeds.CrackMinIntervalSeconds = 0.12 -- fastest accepted press rate
+
 return table.freeze(SoulSeeds)

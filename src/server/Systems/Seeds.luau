@@ -1,14 +1,16 @@
 --!strict
 -- Soul Seeds and the Hatchery (GDD §6/§7, Data_Schema_v1 §3).
 --   Defeated --final blow--> Dropped (owner-only, expires) --ClaimSeed--> Carried (max 3) or Reserved (the 4th)
---   Carried --bank at the Seed Vault--> Banked (saved) --place at the Hatchery--> HatchSlot (rarity rolled now)
---   HatchSlot (done) --collect--> CreatureRecord (saved, once)
+--   Carried --bank at the Seed Vault--> Banked (saved) --attach to a Soul Strand--> HatchSlot (rarity rolled now)
+--   HatchSlot (done) --E at the strand, then N presses by rarity--> CreatureRecord (saved, once)
+-- The Hatchery is five Soul Strands dangling in the hub (placeholder until the Mother Tree model; dan 2026-12-19).
 -- Hatchery slots are keyed "1".."5" (string keys: a saved array with holes would be truncated).
 -- Death or disconnect destroys every unbanked seed. Every transition is one synchronous step on the profile.
 
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Shared
@@ -36,7 +38,11 @@ local Seeds = {}
 local drops: { [string]: Drop } = {}
 local carried: { [Player]: { Seed } } = {}
 local reserved: { [Player]: Seed? } = {}
-local stations: { vault: BasePart?, hatchery: BasePart? } = { vault = nil, hatchery = nil }
+local stations: { vault: BasePart? } = { vault = nil }
+local strandTips: { [number]: BasePart } = {}
+type Crack = { slot: number, needed: number, count: number, last: number }
+local cracking: { [Player]: Crack } = {}
+local STAT_ORDER = { "HP", "Attack", "AttackSpeed", "MovementSpeed", "Defense", "Income" }
 local rng = Random.new()
 local eventMultiplier = 1
 
@@ -183,19 +189,29 @@ local function withdraw(player: Player, data: any, seedId: string)
 	table.insert(list, { id = rec.id, speciesId = rec.speciesId })
 end
 
-local function hatch(player: Player, data: any, seedId: string)
-	if not near(player, stations.hatchery) then
+local function nearStrand(player: Player, index: number): boolean
+	local tip = strandTips[index]
+	local _, _, root = Character.getAlive(player)
+	if not tip or not root then
+		return false
+	end
+	local d = Vector3.new(root.Position.X - tip.Position.X, 0, root.Position.Z - tip.Position.Z)
+	return d.Magnitude <= SeedConfig.StrandReachStuds + 4
+end
+
+-- arg = "<seedId>|<slot>"
+local function attach(player: Player, data: any, arg: string)
+	local seedId, slotText = arg:match("^(%w+)|(%d)$")
+	local index = tonumber(slotText)
+	if not seedId or not index or index < 1 or index > SeedConfig.HatcherySlots then
+		return
+	end
+	if not nearStrand(player, index) then
 		return
 	end
 	local slots = data.hatchery.slots
-	local free
-	for i = 1, SeedConfig.HatcherySlots do
-		if slots[tostring(i)] == nil then
-			free = tostring(i)
-			break
-		end
-	end
-	if not free then
+	local free = tostring(index)
+	if slots[free] ~= nil then
 		return
 	end
 	local speciesId
@@ -205,10 +221,10 @@ local function hatch(player: Player, data: any, seedId: string)
 		speciesId = rec.speciesId
 	else
 		local list = carriedOf(player)
-		for i, s in list do
-			if s.id == seedId then
+		for i, sd in list do
+			if sd.id == seedId then
 				table.remove(list, i)
-				speciesId = s.speciesId
+				speciesId = sd.speciesId
 				break
 			end
 		end
@@ -217,7 +233,7 @@ local function hatch(player: Player, data: any, seedId: string)
 	if not speciesId then
 		return
 	end
-	-- Rarity is rolled when hatching starts, never at defeat (GDD §6). Revealed on collect.
+	-- Rarity is rolled when hatching starts, never at defeat (GDD §6). Revealed when it cracks open.
 	local rarity = rollRarity(speciesId)
 	local now = os.time()
 	slots[free] = {
@@ -230,13 +246,14 @@ local function hatch(player: Player, data: any, seedId: string)
 		done = false,
 		r = table.find(RarityConfig.Tiers, rarity) or 1,
 	}
+	event(player, { t = "attached", slot = index })
 end
 
-local function collect(player: Player, data: any, index: number)
+local function finish(player: Player, data: any, index: number)
 	local slots = data.hatchery.slots
 	local key = tostring(index)
 	local slot = slots[key]
-	if not slot or not slot.done or not near(player, stations.hatchery) then
+	if not slot or not slot.done then
 		return
 	end
 	if not ledger(data, `hatch:{slot.seedId}`) then
@@ -249,6 +266,22 @@ local function collect(player: Player, data: any, index: number)
 	if rng:NextNumber() * 100 < RarityConfig.MutationChancePercent then
 		mutation = rng:NextInteger(1, #MUTATIONS)
 	end
+	-- Every stat is rolled on its own inside the rarity's range (dan 2026-12-19); g = their average.
+	local st: { [string]: number } = {}
+	local shown = {}
+	local sum = 0
+	for _, name in STAT_ORDER do
+		local m = math.floor(rng:NextNumber(range[1], range[2]) * 100 + 0.5) / 100
+		st[name] = m
+		sum += m
+		local base = CreatureConfig.BaselineStats[name] or 1
+		table.insert(shown, {
+			name = name,
+			value = base * m,
+			mult = m,
+			quality = math.clamp((m - range[1]) / math.max(0.01, range[2] - range[1]), 0, 1),
+		})
+	end
 	local id = newId()
 	data.creatures[id] = {
 		s = slot.speciesId,
@@ -256,7 +289,8 @@ local function collect(player: Player, data: any, index: number)
 		m = mutation,
 		l = 1,
 		x = 0,
-		g = math.floor(rng:NextNumber(range[1], range[2]) * 100 + 0.5) / 100,
+		g = math.floor(sum / #STAT_ORDER * 100 + 0.5) / 100,
+		st = st,
 		t = os.time(),
 		o = "hatch",
 	}
@@ -270,6 +304,10 @@ local function collect(player: Player, data: any, index: number)
 		rarity = tierName,
 		mutation = MUTATIONS[mutation],
 		mult = data.creatures[id].g,
+		modelName = def and def.modelName,
+		stats = shown,
+		range = range,
+		slot = index,
 	})
 	local announceFrom = table.find(RarityConfig.Tiers, RarityConfig.ServerAnnounceFrom) or 99
 	if slot.r >= announceFrom then
@@ -284,6 +322,32 @@ local function collect(player: Player, data: any, index: number)
 	end
 end
 
+local function openSeed(player: Player, data: any, index: number)
+	local slot = data.hatchery.slots[tostring(index)]
+	if not slot or not slot.done or not nearStrand(player, index) then
+		return
+	end
+	local tier = RarityConfig.Tiers[slot.r] or "Common"
+	local needed = SeedConfig.CrackPresses[tier] or 2
+	cracking[player] = { slot = index, needed = needed, count = 0, last = 0 }
+	event(player, { t = "crackstart", slot = index, needed = needed })
+end
+
+local function crack(player: Player, data: any, index: number)
+	local c = cracking[player]
+	local now = os.clock()
+	if not c or c.slot ~= index or now - c.last < SeedConfig.CrackMinIntervalSeconds then
+		return
+	end
+	c.last = now
+	c.count += 1
+	event(player, { t = "crack", slot = index, count = c.count, needed = c.needed })
+	if c.count >= c.needed then
+		cracking[player] = nil
+		finish(player, data, index)
+	end
+end
+
 local function onHomeAction(player: Player, action: string, arg: any)
 	local data = PlayerData.get(player)
 	if not data then
@@ -293,10 +357,13 @@ local function onHomeAction(player: Player, action: string, arg: any)
 		bank(player, data)
 	elseif action == "withdraw" and type(arg) == "string" then
 		withdraw(player, data, arg)
-	elseif action == "hatch" and type(arg) == "string" then
-		hatch(player, data, arg)
-	elseif action == "collect" and type(arg) == "number" then
-		collect(player, data, math.floor(arg))
+	elseif action == "attach" and type(arg) == "string" then
+		attach(player, data, arg)
+	elseif action == "open" and type(arg) == "number" then
+		openSeed(player, data, math.floor(arg))
+	elseif action == "crack" and type(arg) == "number" then
+		crack(player, data, math.floor(arg))
+		return -- no snapshot per press
 	elseif action == "release" and type(arg) == "string" then
 		data.creatures[arg] = nil -- deliberate release is the only way to lose a creature (GDD §7)
 	end
@@ -379,6 +446,143 @@ local function station(name: string, pos: Vector3, color: Color3, prompt: string
 	return p
 end
 
+-- Five Soul Strands hanging from an overhead root arch. Shared world geometry; each player's own
+-- seeds are drawn on them client-side (Controllers/Hatchery.luau). PLACEHOLDER until the Mother Tree.
+local STRAND_COLOR = Color3.fromRGB(150, 110, 255)
+
+local function groundAt(pos: Vector3): Vector3
+	local params = RaycastParams.new()
+	params.RespectCanCollide = true
+	local hit = Workspace:Raycast(pos + Vector3.new(0, 200, 0), Vector3.new(0, -400, 0), params)
+	return if hit then hit.Position else pos
+end
+
+local function rod(parent: Instance, a: Vector3, b: Vector3, width: number, color: Color3, name: string): Part
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Material = Enum.Material.SmoothPlastic
+	p.Color = color
+	p.Shape = Enum.PartType.Cylinder
+	p.Size = Vector3.new((b - a).Magnitude, width, width)
+	p.CFrame = CFrame.lookAt((a + b) / 2, b) * CFrame.Angles(0, math.rad(90), 0)
+	p.Parent = parent
+	return p
+end
+
+local function buildStrands(center: Vector3)
+	local world = Workspace:FindFirstChild("World")
+	local hub = (world and world:FindFirstChild("HomeTreeHub")) or Workspace
+	local old = hub:FindFirstChild("SoulStrands")
+	if old then
+		old:Destroy()
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "SoulStrands"
+	local ground = groundAt(center)
+	local base = Vector3.new(center.X, ground.Y, center.Z)
+	-- the arch: a bowed root from one foot to the other along Z
+	local span, height = 40, 26
+	local archPoints = {}
+	for i = 0, 16 do
+		local t = i / 16
+		local z = -span / 2 + span * t
+		local y = 2 + height * math.sin(math.pi * t)
+		table.insert(archPoints, base + Vector3.new(math.sin(t * math.pi * 3) * 1.2, y, z))
+	end
+	local arch = Instance.new("Model")
+	arch.Name = "RootArch"
+	for i = 1, #archPoints - 1 do
+		local w = 2.6 - 1.2 * math.sin(math.pi * (i / #archPoints))
+		rod(arch, archPoints[i], archPoints[i + 1], w, Color3.fromRGB(60, 44, 70), "Root")
+	end
+	arch.Parent = folder
+	for i = 1, SeedConfig.HatcherySlots do
+		local t = 0.18 + 0.64 * (i - 1) / (SeedConfig.HatcherySlots - 1)
+		local z = -span / 2 + span * t
+		local top = base + Vector3.new(0, 2 + height * math.sin(math.pi * t) - 0.6, z)
+		local tipPos = base + Vector3.new(0, 5.5, z)
+		local m = Instance.new("Model")
+		m.Name = `Strand{i}`
+		m:SetAttribute("Slot", i)
+		local anchor = Instance.new("Part")
+		anchor.Name = "Anchor"
+		anchor.Anchored = true
+		anchor.CanCollide = false
+		anchor.CanQuery = false
+		anchor.Transparency = 1
+		anchor.Size = Vector3.one * 0.5
+		anchor.CFrame = CFrame.new(top)
+		anchor.Parent = m
+		m.PrimaryPart = anchor
+		local prev = top
+		local n = 5
+		for k = 1, n do
+			local f = k / n
+			local pt = top:Lerp(tipPos, f) + Vector3.new(math.sin(f * math.pi) * 0.8, 0, 0)
+			local seg = rod(m, prev, pt, 0.28 - 0.12 * f, STRAND_COLOR, "Segment")
+			seg.Transparency = 0.25
+			prev = pt
+		end
+		local tip = Instance.new("Part")
+		tip.Name = "Tip"
+		tip.Shape = Enum.PartType.Ball
+		tip.Anchored = true
+		tip.CanCollide = false
+		tip.CanQuery = false
+		tip.CanTouch = false
+		tip.CastShadow = false
+		tip.Material = Enum.Material.SmoothPlastic
+		tip.Color = STRAND_COLOR
+		tip.Transparency = 0.55
+		tip.Size = Vector3.one * 1.1
+		tip.CFrame = CFrame.new(prev)
+		local light = Instance.new("PointLight")
+		light.Color = STRAND_COLOR
+		light.Range = 9
+		light.Brightness = 0.35
+		light.Parent = tip
+		tip.Parent = m
+		m:SetAttribute("PLACEHOLDER", true)
+		m.Parent = folder
+		strandTips[i] = tip
+	end
+	folder.Parent = hub
+end
+
+-- Creature models the client can show (reveal screen, inventory). Visual copies only.
+local function publishDisplays()
+	local source = ServerStorage:FindFirstChild("Creatures")
+	if not source then
+		return
+	end
+	local old = ReplicatedStorage:FindFirstChild("CreatureDisplays")
+	if old then
+		old:Destroy()
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "CreatureDisplays"
+	for _, model in source:GetChildren() do
+		if model:IsA("Model") then
+			local copy = model:Clone()
+			for _, d in copy:GetDescendants() do
+				if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Humanoid") then
+					d:Destroy()
+				elseif d:IsA("BasePart") then
+					d.Anchored = true
+					d.CanCollide = false
+				end
+			end
+			copy.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
+
 function Seeds.setEventMultiplier(m: number)
 	eventMultiplier = m
 end
@@ -420,7 +624,10 @@ function Seeds.init()
 		end
 		local creatures = {}
 		for id, c in data.creatures do
-			table.insert(creatures, { id = id, s = c.s, r = c.r, m = c.m, l = c.l, g = c.g, t = c.t })
+			table.insert(
+				creatures,
+				{ id = id, s = c.s, r = c.r, m = c.m, l = c.l, g = c.g, st = c.st, t = c.t }
+			)
 		end
 		return {
 			carried = carriedOf(player),
@@ -439,11 +646,19 @@ end
 function Seeds.start()
 	stations.vault =
 		station("Seed Vault", Vector3.new(160, 0, -24), Color3.fromRGB(120, 200, 255), "Open", "vault")
-	stations.hatchery =
-		station("Hatchery", Vector3.new(160, 0, 24), Color3.fromRGB(255, 190, 110), "Open", "hatchery")
+	local world = Workspace:FindFirstChild("World")
+	local hub = world and world:FindFirstChild("HomeTreeHub")
+	local oldStations = hub and hub:FindFirstChild("HomeStations")
+	local oldHatchery = oldStations and oldStations:FindFirstChild("Hatchery")
+	if oldHatchery then
+		oldHatchery:Destroy() -- replaced by the Soul Strands
+	end
+	buildStrands(Vector3.new(172, 0, 34))
+	publishDisplays()
 	Creatures.Defeated:Connect(onDefeated)
 	Players.PlayerRemoving:Connect(function(player)
 		destroyUnbanked(player, "left")
+		cracking[player] = nil
 		carried[player] = nil
 		reserved[player] = nil
 	end)

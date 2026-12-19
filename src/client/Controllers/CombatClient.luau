@@ -17,6 +17,8 @@ local player = Players.LocalPlayer :: Player
 local SWING_COLOR = Color3.fromRGB(190, 150, 255)
 
 local CombatClient = {}
+-- Other controllers (hint, hatchery crack mode) set these to take over a verb.
+CombatClient.blocked = { Attack = false, Signature = false } :: { [string]: boolean }
 
 local function rootOf(model: Instance?): BasePart?
 	if not model or not model:IsA("Model") then
@@ -354,6 +356,9 @@ end
 local HOLD_KINDS = { Combo = true, Arrow = true }
 
 local function onPressed(verb: string)
+	if CombatClient.blocked[verb] then
+		return
+	end
 	local w = equippedWeapon()
 	local now = os.clock()
 	if verb == "Attack" then
@@ -370,6 +375,10 @@ local function onPressed(verb: string)
 end
 
 local function onReleased(verb: string)
+	if CombatClient.blocked[verb] then
+		pressedAt.Attack = nil
+		return
+	end
 	local w = equippedWeapon()
 	if verb == "Attack" and pressedAt.Attack and HOLD_KINDS[w.basic.kind] then
 		use("basic", math.min(os.clock() - pressedAt.Attack, 9))

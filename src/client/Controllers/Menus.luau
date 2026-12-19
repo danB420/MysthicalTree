@@ -1,6 +1,7 @@
 --!strict
 -- Class pick, level/XP, ability bar, stat allocation, inventory (creatures, weapons, seeds), Home Tree
--- panels (Seed Vault, Hatchery), seed pickups and the hatch reveal. PLACEHOLDER styling until the UI art pass.
+-- panel (Seed Vault), seed pickups and the shared interact hint. The Soul Strand hatchery and its
+-- reveal live in Hatchery.luau, which plugs into the hint and the panel through the API below. PLACEHOLDER styling until the UI art pass.
 -- Display only: every button sends a request; the server decides and answers with a new snapshot.
 
 local Debris = game:GetService("Debris")
@@ -48,6 +49,8 @@ local panelTitle: TextLabel
 local panelBody: ScrollingFrame
 local openPanel: string? = nil
 local tab = "Creatures"
+local customTitle = ""
+local customRender: ((ScrollingFrame) -> ())? = nil
 
 -- Small UI helpers --------------------------------------------------------------------------------------
 
@@ -313,74 +316,6 @@ local function renderVault(snap: any)
 	end
 end
 
-local function renderHatchery(snap: any)
-	local seeds = snap.seeds or {}
-	local mult = seeds.eventMultiplier or 1
-	label(
-		panelBody,
-		if mult > 1 then `x{mult} HATCH EVENT ACTIVE` else "Rarity is rolled the moment a seed goes in.",
-		14,
-		if mult > 1 then RARITY_COLOR.Legendary else DIM,
-		true
-	)
-	local free = 0
-	for i, slot in seeds.slots or {} do
-		if slot then
-			if slot.done then
-				rowWithButton(
-					panelBody,
-					`Slot {i}: {speciesName(slot.speciesId)} is ready!`,
-					RARITY_COLOR.Legendary,
-					"Collect",
-					function()
-						Net.fire("HomeAction", "collect", i)
-					end
-				)
-			else
-				local r = rowWithButton(
-					panelBody,
-					`Slot {i}: {speciesName(slot.speciesId)} hatching…  {fmtTime(slot.left)}`
-				)
-				r:SetAttribute("EndsAt", os.clock() + slot.left)
-				r:SetAttribute("Species", speciesName(slot.speciesId))
-				r:SetAttribute("Slot", i)
-			end
-		else
-			free += 1
-			rowWithButton(panelBody, `Slot {i}: empty`, DIM)
-		end
-	end
-	label(panelBody, "Seeds you can hatch", 15, DIM, true)
-	local any = false
-	for _, list in { seeds.carried or {}, seeds.banked or {} } do
-		for _, s in list do
-			any = true
-			rowWithButton(
-				panelBody,
-				`Soul Seed: {speciesName(s.speciesId)}`,
-				nil,
-				if free > 0 then "Hatch" else nil,
-				function()
-					Net.fire("HomeAction", "hatch", s.id)
-				end
-			)
-		end
-	end
-	if not any then
-		label(panelBody, "No seeds. Defeat creatures in the forest to earn them.", 14, DIM)
-	end
-	label(panelBody, "Hatch odds (Enchanted Forest)", 15, DIM, true)
-	local odds = seeds.odds or {}
-	local parts = {}
-	for _, tier in TIERS do
-		local v = odds[tier]
-		if v and v > 0 then
-			table.insert(parts, `{tier} {v}%`)
-		end
-	end
-	label(panelBody, table.concat(parts, "   ·   "), 14, TEXT)
-end
-
 function Menus.refresh()
 	if not openPanel then
 		panel.Visible = false
@@ -398,15 +333,69 @@ function Menus.refresh()
 	elseif openPanel == "vault" then
 		panelTitle.Text = "Seed Vault"
 		renderVault(snap)
-	elseif openPanel == "hatchery" then
-		panelTitle.Text = "Hatchery"
-		renderHatchery(snap)
+	elseif openPanel == "custom" and customRender then
+		panelTitle.Text = customTitle
+		customRender(panelBody)
 	end
 end
 
 local function toggle(name: string)
 	openPanel = if openPanel == name then nil else name
 	Menus.refresh()
+end
+
+-- API for other controllers ------------------------------------------------------------------------------
+
+Menus.RARITY_COLOR = RARITY_COLOR
+Menus.TIERS = TIERS
+
+function Menus.openCustom(title: string, render: (ScrollingFrame) -> ())
+	customTitle = title
+	customRender = render
+	openPanel = "custom"
+	Menus.refresh()
+end
+
+function Menus.close()
+	openPanel = nil
+	Menus.refresh()
+end
+
+function Menus.isOpen(): boolean
+	return openPanel ~= nil
+end
+
+function Menus.rowWithButton(
+	parent: Instance,
+	text: string,
+	color: Color3?,
+	btnText: string?,
+	onClick: (() -> ())?
+): Frame
+	return rowWithButton(parent, text, color, btnText, onClick)
+end
+
+function Menus.label(parent: Instance, text: string, size: number, color: Color3?, bold: boolean?): TextLabel
+	return label(parent, text, size, color, bold)
+end
+
+function Menus.toast(text: string, color: Color3?, seconds: number?)
+	toast(text, color, seconds)
+end
+
+function Menus.speciesName(id: string): string
+	return speciesName(id)
+end
+
+function Menus.fmtTime(sec: number): string
+	return fmtTime(sec)
+end
+
+-- Interact sources: fn(rootPosition) -> (text, action, distance, key "F"|"E") or nil.
+export type InteractSource = (Vector3) -> (string?, (() -> ())?, number?, string?)
+local interactSources: { InteractSource } = {}
+function Menus.addInteractSource(fn: InteractSource)
+	table.insert(interactSources, fn)
 end
 
 -- Class picker -------------------------------------------------------------------------------------------
@@ -678,13 +667,15 @@ local hint: TextButton
 local hintAction: (() -> ())? = nil
 local openStation: string? = nil
 
-local function nearestInteract(): (string?, (() -> ())?)
+local hintKey = "F"
+
+local function nearestInteract(): (string?, (() -> ())?, string)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	if not root then
-		return nil, nil
+		return nil, nil, "F"
 	end
-	local bestText, bestFn, bestD = nil, nil, math.huge
+	local bestText, bestFn, bestD, bestKey = nil, nil, math.huge, "F"
 	for id, p in drops do
 		local d = (p.Position - root.Position).Magnitude
 		if d <= SEED_REACH and d < bestD then
@@ -714,7 +705,13 @@ local function nearestInteract(): (string?, (() -> ())?)
 			end
 		end
 	end
-	return bestText, bestFn
+	for _, source in interactSources do
+		local text, fn, d, key = source(root.Position)
+		if text and d and d < bestD then
+			bestText, bestFn, bestD, bestKey = text, fn, d, key or "F"
+		end
+	end
+	return bestText, bestFn, bestKey
 end
 
 local function buildHint()
@@ -738,13 +735,16 @@ local function buildHint()
 end
 
 local function updateHint()
-	local text, fn = nearestInteract()
+	local text, fn, key = nearestInteract()
 	hintAction = fn
+	hintKey = key
 	hint.Visible = text ~= nil and openPanel == nil
+	-- E doubles as the signature ability; while E means "interact", the ability waits.
+	CombatClient.blocked.Signature = text ~= nil and fn ~= nil and key == "E" and openPanel == nil
 	if text then
-		hint.Text = if UserInputService.TouchEnabled then text else `[F]  {text}`
+		hint.Text = if UserInputService.TouchEnabled or not fn then text else `[{key}]  {text}`
 	end
-	if openPanel == "vault" or openPanel == "hatchery" then
+	if openPanel == "vault" then
 		-- walked away from the station: close it
 		local stillNear = text == `Open {openStation}`
 		if not stillNear then
@@ -752,45 +752,6 @@ local function updateHint()
 			Menus.refresh()
 		end
 	end
-end
-
--- Hatch reveal ---------------------------------------------------------------------------------------------
-
-local function reveal(ev: any)
-	local tier = tostring(ev.rarity or "Common")
-	local color = RARITY_COLOR[tier] or TEXT
-	local f = Instance.new("Frame")
-	f.AnchorPoint = Vector2.new(0.5, 0.5)
-	f.Position = UDim2.fromScale(0.5, 0.45)
-	f.Size = UDim2.fromOffset(20, 20)
-	f.BackgroundColor3 = BG
-	corner(f, 16)
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = color
-	stroke.Thickness = 4
-	stroke.Parent = f
-	f.Parent = gui
-	local list = Instance.new("UIListLayout")
-	list.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	list.VerticalAlignment = Enum.VerticalAlignment.Center
-	list.Padding = UDim.new(0, 6)
-	list.Parent = f
-	local l1 = label(f, tier:upper(), 34, color, true)
-	l1.TextXAlignment = Enum.TextXAlignment.Center
-	local l2 = label(f, tostring(ev.name), 24, TEXT, true)
-	l2.TextXAlignment = Enum.TextXAlignment.Center
-	local extra = `Stats x{ev.mult}`
-	if ev.mutation then
-		extra ..= `   ·   {ev.mutation} mutation!`
-	end
-	local l3 = label(f, extra, 16, DIM)
-	l3.TextXAlignment = Enum.TextXAlignment.Center
-	TweenService:Create(f, TweenInfo.new(0.45, Enum.EasingStyle.Back), { Size = UDim2.fromOffset(420, 200) })
-		:Play()
-	task.delay(3.5, function()
-		TweenService:Create(f, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):Play()
-		Debris:AddItem(f, 0.35)
-	end)
 end
 
 local function onSeedEvent(ev: any)
@@ -817,9 +778,7 @@ local function onSeedEvent(ev: any)
 	elseif t == "banked" then
 		toast("Seeds banked. They're safe now.", Color3.fromRGB(120, 200, 255))
 	elseif t == "ready" then
-		toast("A creature is ready at the Hatchery!", RARITY_COLOR.Legendary, 4)
-	elseif t == "hatched" then
-		reveal(ev)
+		toast("A seed on the Soul Strands is ready to hatch!", RARITY_COLOR.Legendary, 4)
 	elseif t == "announce" then
 		toast(`{ev.player} hatched a {ev.rarity} {ev.name}!`, RARITY_COLOR[tostring(ev.rarity)], 5)
 	elseif t == "open" then
@@ -884,7 +843,9 @@ function Menus.start()
 			toggle("inventory")
 		elseif verb == "Stats" then
 			toggle("stats")
-		elseif verb == "Interact" and hintAction and openPanel == nil then
+		elseif verb == "Interact" and hintAction and openPanel == nil and hintKey == "F" then
+			hintAction()
+		elseif verb == "Signature" and hintAction and openPanel == nil and hintKey == "E" then
 			hintAction()
 		end
 	end)
@@ -898,24 +859,10 @@ function Menus.start()
 			local f = if cd and cd.duration > 0 then math.clamp((cd.untilT - now) / cd.duration, 0, 1) else 0
 			s.shade.Size = UDim2.fromScale(1, f)
 		end
-		if openPanel == "hatchery" then
-			for _, r in panelBody:GetChildren() do
-				local ends = r:GetAttribute("EndsAt")
-				if type(ends) == "number" then
-					local l = r:FindFirstChildOfClass("TextLabel")
-					if l then
-						l.Text =
-							`Slot {r:GetAttribute("Slot")}: {r:GetAttribute("Species")} hatching…  {fmtTime(
-								ends - now
-							)}`
-					end
-				end
-			end
-		end
 	end)
 	-- panels close on walking away from a station is handled by the server refusing; close on death
 	player.CharacterAdded:Connect(function()
-		if openPanel == "vault" or openPanel == "hatchery" then
+		if openPanel == "vault" or openPanel == "custom" then
 			openPanel = nil
 			Menus.refresh()
 		end
