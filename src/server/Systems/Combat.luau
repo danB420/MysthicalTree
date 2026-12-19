@@ -227,7 +227,7 @@ local function doBurst(
 	w: WeaponDef,
 	ab: AbilityDef,
 	char: Model,
-	root: BasePart,
+	_root: BasePart,
 	point: Vector3
 )
 	local d = derived(player)

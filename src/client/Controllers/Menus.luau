@@ -112,7 +112,7 @@ local function rowWithButton(
 	if btnText and onClick then
 		local b = button(r, btnText, onClick)
 		b.AnchorPoint = Vector2.new(1, 0.5)
-		b.Position = UDim2.new(1, 0, 0.5, 0)
+		b.Position = UDim2.fromScale(1, 0.5)
 	end
 	return r
 end

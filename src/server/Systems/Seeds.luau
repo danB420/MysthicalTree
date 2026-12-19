@@ -459,7 +459,7 @@ function Seeds.start()
 	for _, p in Players:GetPlayers() do
 		hookDeath(p)
 	end
-	PlayerData.Loaded:Connect(function(player, data)
+	PlayerData.Loaded:Connect(function(_player, data)
 		-- offline time counts toward hatching
 		local now = os.time()
 		for _, s in data.hatchery.slots do
