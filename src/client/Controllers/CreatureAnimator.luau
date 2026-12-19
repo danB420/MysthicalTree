@@ -35,14 +35,45 @@ local function detach(inst: Instance)
 	end
 end
 
+-- Server states -> owl flight poses. The owl never walks: it is perched or in the air.
+local OWL_POSE: { [string]: string } = {
+	Idle = "Perch",
+	Wander = "Fly",
+	Chase = "Fly",
+	Flee = "Fly",
+	Return = "Fly",
+	Windup = "Land", -- hovering, braking flaps over the marked spot
+	Strike = "Glide", -- the dive
+	Recover = "Land",
+	Dead = "Glide",
+}
+
+local function withRoot(p: CreatureMotion.Pose): CreatureMotion.Pose
+	-- owl/frog styles return a body offset; on a rig it drives the HumanoidRootPart -> Body "Root" joint
+	p.joints.Root = p.body
+	return p
+end
+
 local function pose(e: Entry, t: number): CreatureMotion.Pose?
 	local state = (e.model:GetAttribute("State") :: string?) or "Idle"
+	local v = e.root.AssemblyLinearVelocity
+	local speed = Vector3.new(v.X, 0, v.Z).Magnitude
 	if e.style == "deer" then
-		local v = e.root.AssemblyLinearVelocity
-		return CreatureMotion.deer(state, t, Vector3.new(v.X, 0, v.Z).Magnitude)
+		return CreatureMotion.deer(state, t, speed)
 	elseif e.style == "rabbit" then
-		local v = e.root.AssemblyLinearVelocity
-		return CreatureMotion.rabbit(state, t, Vector3.new(v.X, 0, v.Z).Magnitude)
+		return CreatureMotion.rabbit(state, t, speed)
+	elseif e.style == "owl" then
+		local s = OWL_POSE[state] or "Fly"
+		if s == "Fly" and speed < 3 and state == "Wander" then
+			s = "Land"
+		end
+		return withRoot(CreatureMotion.owl(s, t))
+	elseif e.style == "frog" then
+		-- hops are keyed to the server clock so the pose matches the server's hop-gated movement
+		local hopping = e.model:GetAttribute("Hopping") == true and state ~= "Dead"
+		local offset = (e.model:GetAttribute("HopOffset") :: number?) or 0
+		local ht = Workspace:GetServerTimeNow() + offset
+		return withRoot(CreatureMotion.frog(if hopping then "Hop" else "Idle", if hopping then ht else t))
 	end
 	return nil
 end

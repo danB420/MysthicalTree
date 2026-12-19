@@ -11,6 +11,7 @@ local Damage = require(Shared.Logic.Damage)
 local Net = require(Shared.Net.Net)
 local Character = require(script.Parent.Character)
 local Creatures = require(script.Parent.Creatures)
+local StatusEffects = require(script.Parent.StatusEffects)
 local Weapons = require(script.Parent.Weapons)
 
 -- Accept swings slightly early: client and server clocks jitter by a frame or two.
@@ -26,7 +27,7 @@ end
 
 local function onAttack(player: Player, aimDir: Vector3)
 	local char, _, root = Character.getAlive(player)
-	if not char or not root then
+	if not char or not root or StatusEffects.isStunned(player) then
 		return
 	end
 	local weapon = Weapons.getEquipped(player)

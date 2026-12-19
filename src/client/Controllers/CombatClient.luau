@@ -116,6 +116,174 @@ local function fadeOut(model: Instance)
 	end
 end
 
+-- Telegraph markers (GDD: readable, heavy attacks more pronounced, no generic red circles):
+-- a dim gold area shows where it lands, a brighter fill grows to the edge as the windup runs out.
+local TELL_COLOR = Color3.fromRGB(255, 186, 72)
+local TELL_FILL = Color3.fromRGB(255, 225, 140)
+
+local function groundY(pos: Vector3): number
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore: { Instance } = {}
+	for _, p in Players:GetPlayers() do
+		if p.Character then
+			table.insert(ignore, p.Character)
+		end
+	end
+	local world = workspace:FindFirstChild("World")
+	local creatures = world and world:FindFirstChild("Creatures")
+	if creatures then
+		table.insert(ignore, creatures)
+	end
+	params.FilterDescendantsInstances = ignore
+	params.RespectCanCollide = true
+	local hit = workspace:Raycast(pos + Vector3.new(0, 6, 0), Vector3.new(0, -40, 0), params)
+	return if hit then hit.Position.Y else pos.Y
+end
+
+local function flatPart(color: Color3, transparency: number, shape: Enum.PartType?): Part
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	-- not Neon: bloom turns neon markers white and glaring at night; a matte gold reads better
+	p.Material = Enum.Material.SmoothPlastic
+	p.Color = color
+	p.Transparency = transparency
+	if shape then
+		p.Shape = shape
+	end
+	p.Parent = workspace
+	return p
+end
+
+local function ringMarker(pos: Vector3, radius: number, duration: number)
+	local y = groundY(pos) + 0.12
+	local base = CFrame.new(pos.X, y, pos.Z) * CFrame.Angles(0, 0, math.pi / 2)
+	local area = flatPart(TELL_COLOR, 0.7, Enum.PartType.Cylinder)
+	area.Size = Vector3.new(0.1, radius * 2, radius * 2)
+	area.CFrame = base
+	local fill = flatPart(TELL_FILL, 0.45, Enum.PartType.Cylinder)
+	fill.Size = Vector3.new(0.12, 0.2, 0.2)
+	fill.CFrame = base * CFrame.new(0.02, 0, 0)
+	TweenService:Create(fill, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+		Size = Vector3.new(0.12, radius * 2, radius * 2),
+	}):Play()
+	Debris:AddItem(area, duration + 0.1)
+	Debris:AddItem(fill, duration + 0.1)
+end
+
+local function laneMarker(pos: Vector3, dir: Vector3, length: number, width: number, duration: number)
+	local y = groundY(pos) + 0.12
+	local origin = CFrame.lookAt(Vector3.new(pos.X, y, pos.Z), Vector3.new(pos.X + dir.X, y, pos.Z + dir.Z))
+	local area = flatPart(TELL_COLOR, 0.7)
+	area.Size = Vector3.new(width, 0.1, length)
+	area.CFrame = origin * CFrame.new(0, 0, -length / 2)
+	local fill = flatPart(TELL_FILL, 0.45)
+	fill.Size = Vector3.new(width, 0.12, 0.2)
+	fill.CFrame = origin * CFrame.new(0, 0.01, -0.1)
+	TweenService:Create(fill, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+		Size = Vector3.new(width, 0.12, length),
+		CFrame = origin * CFrame.new(0, 0.01, -length / 2),
+	}):Play()
+	Debris:AddItem(area, duration + 0.1)
+	Debris:AddItem(fill, duration + 0.1)
+end
+
+local function impactFx(pos: Vector3, radius: number)
+	local y = groundY(pos) + 0.15
+	local ring = flatPart(Color3.fromRGB(255, 240, 200), 0.3, Enum.PartType.Cylinder)
+	ring.Size = Vector3.new(0.15, 1, 1)
+	ring.CFrame = CFrame.new(pos.X, y, pos.Z) * CFrame.Angles(0, 0, math.pi / 2)
+	TweenService:Create(ring, TweenInfo.new(0.3, Enum.EasingStyle.Quad), {
+		Size = Vector3.new(0.15, radius * 2.2, radius * 2.2),
+		Transparency = 1,
+	}):Play()
+	Debris:AddItem(ring, 0.35)
+end
+
+local function beamFx(from: Vector3, to: Vector3)
+	local len = (to - from).Magnitude
+	if len < 0.5 then
+		return
+	end
+	local tongue = flatPart(Color3.fromRGB(235, 110, 170), 0.1)
+	tongue.Material = Enum.Material.SmoothPlastic
+	tongue.Size = Vector3.new(0.5, 0.5, len)
+	tongue.CFrame = CFrame.lookAt(from, to) * CFrame.new(0, 0, -len / 2)
+	TweenService:Create(tongue, TweenInfo.new(0.25), { Transparency = 1 }):Play()
+	Debris:AddItem(tongue, 0.3)
+end
+
+local function projectileFx(from: Vector3, to: Vector3, duration: number, radius: number)
+	ringMarker(to, radius, duration)
+	local orb = flatPart(Color3.fromRGB(120, 230, 90), 0.1, Enum.PartType.Ball)
+	orb.Size = Vector3.new(1.4, 1.4, 1.4)
+	orb.CFrame = CFrame.new(from)
+	local light = Instance.new("PointLight")
+	light.Color = orb.Color
+	light.Range = 8
+	light.Brightness = 1
+	light.Parent = orb
+	local k = Instance.new("NumberValue")
+	k.Changed:Connect(function(a)
+		local p = from:Lerp(to, a) + Vector3.new(0, 6 * 4 * a * (1 - a), 0)
+		orb.CFrame = CFrame.new(p)
+	end)
+	TweenService:Create(k, TweenInfo.new(duration, Enum.EasingStyle.Linear), { Value = 1 }):Play()
+	task.delay(duration, function()
+		orb:Destroy()
+		k:Destroy()
+		impactFx(to, radius)
+	end)
+end
+
+local STATUS_TEXT: { [string]: { text: string, color: Color3 } } = {
+	Stun = { text = "Stunned", color = Color3.fromRGB(255, 225, 90) },
+	Slow = { text = "Slowed", color = Color3.fromRGB(120, 190, 255) },
+	Poison = { text = "Poisoned", color = Color3.fromRGB(130, 230, 90) },
+	Interrupt = { text = "Interrupted!", color = Color3.fromRGB(255, 255, 255) },
+}
+
+local function floatText(model: Instance, text: string, color: Color3, seconds: number)
+	local anchor = rootOf(model) or (model:IsA("Model") and model.PrimaryPart) or nil
+	if not anchor then
+		return
+	end
+	local gui = Instance.new("BillboardGui")
+	gui.Size = UDim2.fromOffset(140, 30)
+	gui.StudsOffsetWorldSpace = Vector3.new(0, 5.5, 0)
+	gui.AlwaysOnTop = true
+	gui.Adornee = anchor
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBold
+	label.TextScaled = true
+	label.Text = text
+	label.TextColor3 = color
+	label.TextStrokeTransparency = 0.3
+	label.Parent = gui
+	gui.Parent = player:WaitForChild("PlayerGui")
+	Debris:AddItem(gui, math.max(0.6, seconds))
+end
+
+local function onTelegraph(target: Instance, ev: any)
+	local duration = tonumber(ev.duration) or 0.5
+	flash(target, TELL_COLOR, duration)
+	local pos = ev.pos
+	if typeof(pos) ~= "Vector3" then
+		return
+	end
+	if ev.shape == "ring" then
+		ringMarker(pos, tonumber(ev.radius) or 6, duration)
+	elseif ev.shape == "lane" and typeof(ev.dir) == "Vector3" then
+		laneMarker(pos, ev.dir, tonumber(ev.length) or 10, tonumber(ev.width) or 4, duration)
+	end
+end
+
 local function tryAttack()
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -152,7 +320,19 @@ function CombatClient.start()
 			flash(target, if mine then Color3.fromRGB(255, 60, 60) else Color3.fromRGB(255, 255, 255), 0.12)
 			damageNumber(target, tonumber(ev.amount) or 0, ev.combo == 3, mine)
 		elseif ev.t == "telegraph" then
-			flash(target, Color3.fromRGB(255, 120, 40), tonumber(ev.duration) or 0.5)
+			onTelegraph(target, ev)
+		elseif ev.t == "impact" and typeof(ev.pos) == "Vector3" then
+			impactFx(ev.pos, tonumber(ev.radius) or 6)
+		elseif ev.t == "beam" and typeof(ev.from) == "Vector3" and typeof(ev.to) == "Vector3" then
+			beamFx(ev.from, ev.to)
+		elseif ev.t == "projectile" and typeof(ev.from) == "Vector3" and typeof(ev.to) == "Vector3" then
+			projectileFx(ev.from, ev.to, tonumber(ev.duration) or 0.5, tonumber(ev.radius) or 4)
+		elseif ev.t == "status" or ev.t == "interrupt" then
+			local info = STATUS_TEXT[if ev.t == "interrupt" then "Interrupt" else tostring(ev.kind)]
+			if info then
+				flash(target, info.color, 0.25)
+				floatText(target, info.text, info.color, tonumber(ev.duration) or 0.8)
+			end
 		elseif ev.t == "death" then
 			fadeOut(target)
 		end
