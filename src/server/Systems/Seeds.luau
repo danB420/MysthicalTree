@@ -330,7 +330,7 @@ local function openSeed(player: Player, data: any, index: number)
 	local tier = RarityConfig.Tiers[slot.r] or "Common"
 	local needed = SeedConfig.CrackPresses[tier] or 2
 	cracking[player] = { slot = index, needed = needed, count = 0, last = 0 }
-	event(player, { t = "crackstart", slot = index, needed = needed })
+	event(player, { t = "crackstart", slot = index }) -- press count stays server-side: it would reveal the rarity
 end
 
 local function crack(player: Player, data: any, index: number): boolean
@@ -341,7 +341,7 @@ local function crack(player: Player, data: any, index: number): boolean
 	end
 	c.last = now
 	c.count += 1
-	event(player, { t = "crack", slot = index, count = c.count, needed = c.needed })
+	event(player, { t = "crack", slot = index, count = c.count })
 	if c.count >= c.needed then
 		cracking[player] = nil
 		finish(player, data, index)

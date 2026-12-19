@@ -59,7 +59,7 @@ type Strand = {
 }
 
 local strands: { [number]: Strand } = {}
-local crack: { slot: number, needed: number, count: number, lastSend: number, lastPress: number }? = nil
+local crack: { slot: number, count: number, lastSend: number, lastPress: number }? = nil
 local revealOpen = false
 local gui: ScreenGui
 
@@ -305,7 +305,6 @@ end
 -- Crack mode ------------------------------------------------------------------------------------------------
 
 local prompt: TextLabel
-local promptBar: Frame
 
 local function showPrompt(on: boolean)
 	prompt.Visible = on
@@ -317,8 +316,8 @@ local function updatePrompt()
 	if not c then
 		return
 	end
-	prompt.Text = `Click to crack the seed   {c.count} / {c.needed}`
-	promptBar.Size = UDim2.fromScale(c.count / c.needed, 1)
+	-- no count or progress: the number of presses would give the rarity away before the reveal
+	prompt.Text = if c.count == 0 then "Click to crack the seed!" else "Keep clicking!"
 end
 
 local function onCrackPress()
@@ -335,11 +334,8 @@ local function onCrackPress()
 	Net.fire("HomeAction", "crack", c.slot)
 end
 
-local function crackFx(st: Strand, count: number, needed: number)
+local function crackFx(st: Strand, count: number)
 	addCrackLine(st)
-	if count >= needed - 1 then
-		addCrackLine(st)
-	end
 	local list = SFX.crack
 	playSound(list[(count - 1) % #list + 1], 0.7, 0.9 + count * 0.05)
 	local orb = st.orb
@@ -715,7 +711,6 @@ local function onSeedEvent(ev: any)
 		local slot = tonumber(ev.slot) or 0
 		crack = {
 			slot = slot,
-			needed = tonumber(ev.needed) or 2,
 			count = 0,
 			lastSend = 0,
 			lastPress = os.clock(),
@@ -736,7 +731,7 @@ local function onSeedEvent(ev: any)
 			updatePrompt()
 			local st = strands[c.slot]
 			if st then
-				crackFx(st, c.count, c.needed)
+				crackFx(st, c.count)
 			end
 		end
 	elseif ev.t == "hatched" then
@@ -796,18 +791,6 @@ function Hatchery.start()
 	prompt.Visible = false
 	corner(prompt, 10)
 	prompt.Parent = gui
-	local track = Instance.new("Frame")
-	track.AnchorPoint = Vector2.new(0, 1)
-	track.Position = UDim2.new(0, 10, 1, -4)
-	track.Size = UDim2.new(1, -20, 0, 4)
-	track.BackgroundColor3 = Color3.fromRGB(50, 40, 72)
-	track.BorderSizePixel = 0
-	track.Parent = prompt
-	promptBar = Instance.new("Frame")
-	promptBar.Size = UDim2.fromScale(0, 1)
-	promptBar.BackgroundColor3 = GLOW
-	promptBar.BorderSizePixel = 0
-	promptBar.Parent = track
 
 	Menus.addInteractSource(interact)
 	Net.listen("SeedEvent", onSeedEvent)

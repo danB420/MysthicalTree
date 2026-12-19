@@ -742,7 +742,9 @@ local function updateHint()
 	-- E doubles as the signature ability; while E means "interact", the ability waits.
 	CombatClient.blocked.Signature = text ~= nil and fn ~= nil and key == "E" and openPanel == nil
 	if text then
-		hint.Text = if UserInputService.TouchEnabled or not fn then text else `[{key}]  {text}`
+		hint.Text = if UserInputService.TouchEnabled or not fn
+			then text
+			else `Press {key} to {text:sub(1, 1):lower()}{text:sub(2)}`
 	end
 	if openPanel == "vault" then
 		-- walked away from the station: close it
