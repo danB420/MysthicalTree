@@ -1890,7 +1890,7 @@ local MOOD_FOLIAGE: { [string]: Color3 } = {
 	Shadewarden = Color3.new(0.55, 0.85, 0.6),
 	Rootspire = Color3.new(0.55, 0.85, 0.6),
 }
--- their glow masks also catch the violet leaves, so only the trunk-vein trees keep emissive
+-- their glow masks also catch the violet leaves: a soft 0.6 glow (dan 2026-12-19: unlit they "look off") plus a root light
 local NO_EMISSIVE = { Moonweaver = true, Starbloom = true, Shadewarden = true, Rootspire = true }
 local function moodKind(d: Instance): string?
 	local a = d.Parent
@@ -1903,11 +1903,25 @@ local function moodKind(d: Instance): string?
 	return nil
 end
 function Blockout.mood(world: Instance)
+	for _, m in world:GetDescendants() do
+		if m:IsA("Model") and NO_EMISSIVE[m.Name] and not m:FindFirstChild("RootGlow", true) then
+			local cf, size = m:GetBoundingBox()
+			local base = m:FindFirstChildWhichIsA("BasePart", true)
+			if base then
+				local a = Instance.new("Attachment")
+				a.Name = "RootGlow"
+				a.Parent = base
+				a.WorldPosition = cf.Position - Vector3.new(0, size.Y * 0.35, 0)
+				local l = Instance.new("PointLight")
+				l.Parent = a -- colour, range and strength are set by the RootGlow branch below
+			end
+		end
+	end
 	for i, d in world:GetDescendants() do
 		if d:IsA("SurfaceAppearance") then
 			local kind = moodKind(d)
 			d.EmissiveStrength = if kind and NO_EMISSIVE[kind]
-				then 0
+				then 0.6
 				elseif d.EmissiveStrength > 0 then 1.2
 				else 0
 			d.EmissiveTint = Color3.fromRGB(170, 100, 255)
