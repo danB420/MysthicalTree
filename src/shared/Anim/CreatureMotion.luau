@@ -158,6 +158,44 @@ function CreatureMotion.deer(state: string, t: number, speed: number): Pose
 	return { joints = j, body = body, travel = 1 }
 end
 
+-- Gigantic Rabbit (same space as the deer: forward -Z). Moves only in bounds: hind legs kick back, forelegs
+-- reach, the body arcs; ears trail. Joints: Root, LegsF, LegsH, Ears, Tail.
+function CreatureMotion.rabbit(state: string, t: number, speed: number): Pose
+	local j: { [string]: CFrame } = {}
+	if state == "Dead" then
+		j.Root = CFrame.new(0, -1.8, 0) * CFrame.Angles(0, 0, rad(85))
+		j.Ears = CFrame.Angles(rad(-50), 0, 0)
+		return { joints = j, body = CFrame.identity, travel = 0 }
+	end
+	if state == "Windup" then -- rears up on the hind legs before the stomp
+		local k = sin(t * TAU * 8) * 2
+		j.Root = CFrame.new(0, 0.9, 0.6) * CFrame.Angles(rad(28 + k), 0, 0)
+		j.LegsF = CFrame.Angles(rad(35), 0, 0)
+		j.LegsH = CFrame.Angles(rad(-20), 0, 0)
+		j.Ears = CFrame.Angles(rad(-15), 0, 0)
+		return { joints = j, body = CFrame.identity, travel = 0 }
+	end
+	if speed < 0.6 then -- sitting: breathing, ear twitches, a sniff now and then
+		local b = sin(t * 2)
+		local twitch = math.max(0, sin(t * 0.9) * sin(t * 3.7)) ^ 4
+		j.Root = CFrame.new(0, 0.03 * b, 0) * CFrame.Angles(rad(1.5 * b), 0, 0)
+		j.Ears = CFrame.Angles(rad(-12 * twitch), rad(8 * sin(t * 0.5)), 0)
+		j.LegsF, j.LegsH = CFrame.identity, CFrame.identity
+		j.Tail = CFrame.Angles(rad(6 * twitch), 0, 0)
+		return { joints = j, body = CFrame.identity, travel = 0 }
+	end
+	local f = math.max(1.4, speed / 6) -- bounds per second
+	local a = (t * f) % 1
+	local air = math.max(0, sin(a * TAU)) -- airborne half of the cycle
+	local push = sin(a * TAU)
+	j.Root = CFrame.new(0, (1 + speed * 0.06) * air, 0) * CFrame.Angles(rad(-12 * cos(a * TAU)), 0, 0)
+	j.LegsH = CFrame.Angles(rad(-55 * math.max(0, push) + 15 * math.max(0, -push)), 0, 0)
+	j.LegsF = CFrame.Angles(rad(45 * math.max(0, push) - 20 * math.max(0, -push)), 0, 0)
+	j.Ears = CFrame.Angles(rad(-25 - 12 * air), 0, 0)
+	j.Tail = CFrame.Angles(rad(10 * air), 0, 0)
+	return { joints = j, body = CFrame.identity, travel = air }
+end
+
 -- Applies a pose: joints by Motor6D name under the body (or the HumanoidRootPart, for the Root joint).
 function CreatureMotion.apply(body: BasePart, pose: Pose)
 	local root = body.Parent and body.Parent:FindFirstChild("HumanoidRootPart")

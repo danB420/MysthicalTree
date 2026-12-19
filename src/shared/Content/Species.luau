@@ -47,6 +47,27 @@ local Species: { [string]: SpeciesDef } = {
 		heightStuds = 8,
 		facingYawDegrees = 0,
 	}),
+	ef_gigantic_rabbit = table.freeze({
+		id = "ef_gigantic_rabbit",
+		displayName = "Gigantic Rabbit",
+		biome = "EnchantedForest",
+		aggression = "Defensive",
+		hp = 220,
+		attack = 13,
+		defense = 8,
+		attackCooldown = 2.4,
+		attackWindup = 0.75, -- rears up, then stomps (ability TBD by owner)
+		attackRange = 8,
+		walkSpeed = 10,
+		runSpeed = 20,
+		aggroRadius = 0,
+		leashRadius = 90,
+		wanderRadius = 30,
+		respawnSeconds = 25,
+		modelName = "GiganticRabbit",
+		heightStuds = 10,
+		facingYawDegrees = 0,
+	}),
 }
 
 return table.freeze(Species)

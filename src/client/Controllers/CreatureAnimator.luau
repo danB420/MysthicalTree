@@ -40,6 +40,9 @@ local function pose(e: Entry, t: number): CreatureMotion.Pose?
 	if e.style == "deer" then
 		local v = e.root.AssemblyLinearVelocity
 		return CreatureMotion.deer(state, t, Vector3.new(v.X, 0, v.Z).Magnitude)
+	elseif e.style == "rabbit" then
+		local v = e.root.AssemblyLinearVelocity
+		return CreatureMotion.rabbit(state, t, Vector3.new(v.X, 0, v.Z).Magnitude)
 	end
 	return nil
 end
