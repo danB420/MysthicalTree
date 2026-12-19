@@ -1,0 +1,137 @@
+--!strict
+-- Owns player profiles: ProfileStore session lock, load/save, reconcile, schema version.
+-- Gameplay reads/mutates PlayerData.get(player) (in-memory); ProfileStore autosaves and saves on leave.
+-- Load failure kicks the player: never play on a default profile over live data (Data_Schema_v1 §1).
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local ProfileStore = require(script.Parent.Parent.Vendor.ProfileStore) :: any
+local Signal = require(ReplicatedStorage.Shared.Util.Signal)
+
+local STORE_NAME = "PlayerData_v1"
+local SCHEMA_VERSION = 1
+
+local TEMPLATE = {
+	schemaVersion = SCHEMA_VERSION,
+	createdAt = 0,
+	lastSeenAt = 0,
+	player = {
+		class = nil :: string?,
+		level = 1,
+		xp = 0,
+		xpBeyondCap = 0,
+		stats = { Agility = 0, Focus = 0, Defense = 0, Power = 0, HP = 0 },
+		rebirths = 0,
+	},
+	currency = { gold = 0, rubies = 0 },
+	seeds = { banked = {} },
+	hatchery = { slots = {} },
+	creatures = {},
+	team = { activeIds = {}, unlockedSlots = 1 },
+	plot = { stationedIds = {}, displayIds = {}, visitors = "open", cosmetics = {} },
+	weapons = {},
+	equippedWeaponId = nil :: string?,
+	inventory = { food = {}, chests = {}, resources = {} },
+	income = { lastCollectedAt = 0, pending = 0 },
+	progress = { discovered = {}, unlockedBiomes = {}, quests = {}, tutorial = {}, claimedOnce = {} },
+	ledger = { recent = {} },
+	settings = {
+		cameraSensitivity = 1,
+		uiScale = 1,
+		reducedEffects = false,
+		reducedShake = false,
+		music = 0.6,
+		sfx = 0.8,
+	},
+}
+
+-- fromVersion -> fn(data). v1 has none (Data_Schema_v1 §4).
+local MIGRATIONS: { [number]: (any) -> () } = {}
+
+local PlayerData = {}
+PlayerData.Loaded = Signal.new() :: Signal.Signal<Player, any>
+
+local store: any
+local profiles: { [Player]: any } = {}
+
+local function migrate(data: any)
+	local v = data.schemaVersion or 1
+	while v < SCHEMA_VERSION do
+		local step = MIGRATIONS[v]
+		assert(step, `missing migration from v{v}`)
+		step(data)
+		v += 1
+	end
+	data.schemaVersion = SCHEMA_VERSION
+end
+
+local function onPlayerAdded(player: Player)
+	local profile = store:StartSessionAsync(`User_{player.UserId}`, {
+		Cancel = function()
+			return player.Parent ~= Players
+		end,
+	})
+	if profile == nil then
+		if player.Parent == Players then
+			player:Kick("Your data couldn't load. Please rejoin in a moment.")
+		end
+		return
+	end
+	profile:AddUserId(player.UserId) -- RTBF
+	profile:Reconcile()
+	local ok, err = pcall(migrate, profile.Data)
+	if not ok then
+		warn(`[PlayerData] migration failed for {player.UserId}: {err}`)
+		profile:EndSession()
+		player:Kick("Your data couldn't load. Please rejoin in a moment.")
+		return
+	end
+	profile.OnSessionEnd:Connect(function()
+		profiles[player] = nil
+		if player.Parent == Players then
+			player:Kick("Your session ended. Please rejoin.")
+		end
+	end)
+	if player.Parent ~= Players then
+		profile:EndSession()
+		return
+	end
+	local now = os.time()
+	if profile.Data.createdAt == 0 then
+		profile.Data.createdAt = now
+	end
+	profile.Data.lastSeenAt = now
+	profiles[player] = profile
+	PlayerData.Loaded:Fire(player, profile.Data)
+end
+
+function PlayerData.get(player: Player): any?
+	local p = profiles[player]
+	return p and p.Data
+end
+
+function PlayerData.isLoaded(player: Player): boolean
+	return profiles[player] ~= nil
+end
+
+function PlayerData.init()
+	store = ProfileStore.New(STORE_NAME, TEMPLATE)
+end
+
+function PlayerData.start()
+	Players.PlayerRemoving:Connect(function(player)
+		local profile = profiles[player]
+		if profile then
+			profile.Data.lastSeenAt = os.time()
+			profile:EndSession() -- final save + releases the session lock
+		end
+	end)
+	Players.PlayerAdded:Connect(onPlayerAdded)
+	for _, player in Players:GetPlayers() do
+		task.spawn(onPlayerAdded, player)
+	end
+	-- ProfileStore saves remaining sessions on BindToClose itself.
+end
+
+return PlayerData

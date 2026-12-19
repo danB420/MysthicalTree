@@ -1,0 +1,133 @@
+--!strict
+-- Spawning, HP, damage to players, death/respawn and out-of-combat regen.
+-- Characters load only when the profile is loaded AND Player.Presence is Connected.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterPlayer = game:GetService("StarterPlayer")
+
+local Shared = ReplicatedStorage.Shared
+local PlayerConfig = require(Shared.Config.Player)
+local CombatConfig = require(Shared.Config.Combat)
+local Net = require(Shared.Net.Net)
+local PlayerData = require(script.Parent.PlayerData)
+local Weapons = require(script.Parent.Weapons)
+
+local Character = {}
+
+local lastCombatAt: { [Player]: number } = {}
+
+function Character.markCombat(player: Player)
+	lastCombatAt[player] = os.clock()
+end
+
+function Character.inCombat(player: Player): boolean
+	local t = lastCombatAt[player]
+	return t ~= nil and os.clock() - t < PlayerConfig.CombatExitSeconds
+end
+
+function Character.getAlive(player: Player): (Model?, Humanoid?, BasePart?)
+	local char = player.Character
+	if not char then
+		return nil
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not hum or not root or hum.Health <= 0 then
+		return nil
+	end
+	return char, hum, root
+end
+
+-- Server-only damage entry point for anything that hurts a player.
+function Character.damage(player: Player, raw: number, source: Instance?)
+	local char, hum = Character.getAlive(player)
+	if not char or not hum then
+		return
+	end
+	local amount = math.max(1, math.floor(raw + 0.5))
+	hum.Health = math.max(0, hum.Health - amount)
+	Character.markCombat(player)
+	Net.fireAll("CombatEvent", { t = "hit", target = char, amount = amount, source = source })
+end
+
+local function spawnCharacter(player: Player)
+	if player.Parent ~= Players then
+		return
+	end
+	local ok, err = pcall(function()
+		player:LoadCharacterAsync()
+	end)
+	if not ok then
+		warn(`[Character] spawn failed for {player.UserId}: {err}`)
+	end
+end
+
+local function onCharacterAdded(player: Player, char: Model)
+	local hum = char:WaitForChild("Humanoid") :: Humanoid
+	hum.MaxHealth = CombatConfig.PlayerBaseHP
+	hum.Health = hum.MaxHealth
+	hum.BreakJointsOnDeath = false
+	Weapons.equip(player, char)
+	hum.Died:Once(function()
+		task.wait(PlayerConfig.RespawnDelaySeconds)
+		if player.Parent == Players and player.Character == char then
+			spawnCharacter(player)
+		end
+	end)
+end
+
+local function whenConnected(player: Player, fn: () -> ())
+	if player.Presence == Enum.PlayerPresence.Connected then
+		fn()
+		return
+	end
+	local conn: RBXScriptConnection
+	conn = player:GetPropertyChangedSignal("Presence"):Connect(function()
+		if player.Presence == Enum.PlayerPresence.Connected then
+			conn:Disconnect()
+			fn()
+		end
+	end)
+end
+
+function Character.init()
+	Players.CharacterAutoLoads = false
+	-- Replace the default regen script: regen is out-of-combat only (below).
+	local scripts = StarterPlayer:FindFirstChildOfClass("StarterCharacterScripts")
+	if scripts and not scripts:FindFirstChild("Health") then
+		local stub = Instance.new("Script")
+		stub.Name = "Health"
+		stub.Disabled = true
+		stub.Parent = scripts
+	end
+end
+
+function Character.start()
+	PlayerData.Loaded:Connect(function(player)
+		player.CharacterAdded:Connect(function(char)
+			onCharacterAdded(player, char)
+		end)
+		whenConnected(player, function()
+			spawnCharacter(player)
+		end)
+	end)
+	Players.PlayerRemoving:Connect(function(player)
+		lastCombatAt[player] = nil
+	end)
+	-- Out-of-combat regen.
+	while true do
+		task.wait(CombatConfig.RegenTickSeconds)
+		for _, player in Players:GetPlayers() do
+			local _, hum = Character.getAlive(player)
+			if hum and hum.Health < hum.MaxHealth and not Character.inCombat(player) then
+				local add = hum.MaxHealth
+					* CombatConfig.OutOfCombatRegenPerSecond
+					* CombatConfig.RegenTickSeconds
+				hum.Health = math.min(hum.MaxHealth, hum.Health + add)
+			end
+		end
+	end
+end
+
+return Character
