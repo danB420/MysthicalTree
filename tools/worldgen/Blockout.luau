@@ -383,15 +383,27 @@ local function placeProp(kind: string, base: CFrame, scale: number, parent: Inst
 			local tr = ((src:GetAttribute("TrunkRadius") :: number?) or 2.5) * scale
 			local th = ((src:GetAttribute("TrunkHeight") :: number?) or 20) * scale
 			addTrunkCollider(m, base, tr, th)
-			-- Precise fit from the mesh (TrunkFit). The cylinder above stays as a non-colliding reference
-			-- that later dressing steps read for trunk position and size.
-			local profile = src:GetAttribute("TrunkProfile") :: string?
+			-- Exact trunk collision (dan 2026-12-19: "colliders should match the model"). PropLibrary trees hold a
+			-- "TrunkMesh": the tree's own mesh cut to trunk, roots and base rocks (TrunkFit.buildMesh), published
+			-- with PreciseConvexDecomposition. Its vertices share the tree mesh's space, so it takes the tree
+			-- mesh's CFrame and scale. The cylinder above stays as a non-colliding reference for later dressing.
+			local srcCol = src:FindFirstChild("TrunkMesh") :: MeshPart?
+			local cloned = m:FindFirstChild("TrunkMesh")
+			if cloned then
+				cloned:Destroy()
+			end
 			local fitter = script.Parent:FindFirstChild("TrunkFit")
-			if profile and fitter then
-				local fit = Instance.new("Folder")
-				fit.Name = "TrunkFit"
-				(require :: any)(fitter).apply(m, profile, fit)
-				fit.Parent = m
+			local mp = if fitter then (require :: any)(fitter).mainMesh(m) :: MeshPart? else nil
+			if srcCol and mp then
+				local col = srcCol:Clone()
+				col.Size = srcCol.MeshSize * (mp.Size / mp.MeshSize)
+				col.CFrame = mp.CFrame
+				col.Anchored = true
+				col.CanCollide = true
+				col.CanQuery = true
+				col.CanTouch = false
+				col.Transparency = 1
+				col.Parent = m
 				local ref = m:FindFirstChild("TrunkCollider") :: BasePart
 				ref.CanCollide = false
 				ref.CanQuery = false

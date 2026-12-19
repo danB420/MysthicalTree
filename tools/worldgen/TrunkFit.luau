@@ -36,7 +36,11 @@ export type Profile = { v: number, msx: number, msy: number, slices: { Slice } }
 local function mainMesh(model: Instance): MeshPart?
 	local best: MeshPart? = nil
 	for _, d in model:GetDescendants() do
-		if d:IsA("MeshPart") and (not best or d.Size.Magnitude > best.Size.Magnitude) then
+		if
+			d:IsA("MeshPart")
+			and d.Name ~= "TrunkMesh"
+			and (not best or d.Size.Magnitude > best.Size.Magnitude)
+		then
 			best = d
 		end
 	end
@@ -184,6 +188,70 @@ function TrunkFit.apply(tree: Model, profileJson: string, into: Instance)
 			cylinder(`TrunkFit{i}_{j}`, mp.CFrame:PointToWorldSpace(local3), h, b, into)
 		end
 	end
+end
+
+-- Cuts the tree mesh down to its trunk, roots and base rocks (every face below the profile's top slice and
+-- within RADIUS x the slice's half-width of the trunk centre), builds a MeshPart with precise collision,
+-- publishes it (EditableMesh content does not save in a place) and stores it as libModel.TrunkMesh.
+local RADIUS = 3.2
+function TrunkFit.buildMesh(libModel: Model): number?
+	local mp = mainMesh(libModel)
+	local json = libModel:GetAttribute("TrunkProfile") :: string?
+	if not mp or not json then
+		return nil
+	end
+	local prof = HttpService:JSONDecode(json) :: Profile
+	local em = AssetService:CreateEditableMeshAsync(Content.fromUri(mp.MeshId))
+	local topY = prof.slices[#prof.slices].y1
+	local function sliceAt(y: number): Slice
+		for _, sl in prof.slices do
+			if y <= sl.y1 then
+				return sl
+			end
+		end
+		return prof.slices[#prof.slices]
+	end
+	for _, f in em:GetFaces() do
+		for _, v in em:GetFaceVertices(f) do
+			local p = em:GetPosition(v)
+			local sl = sliceAt(p.Y)
+			if p.Y > topY or Vector2.new(p.X - sl.cx, p.Z - sl.cz).Magnitude > sl.a * RADIUS then
+				em:RemoveFace(f)
+				break
+			end
+		end
+	end
+	em:RemoveUnused()
+	local part = AssetService:CreateMeshPartAsync(
+		Content.fromObject(em),
+		{ CollisionFidelity = Enum.CollisionFidelity.PreciseConvexDecomposition }
+	)
+	em:Destroy()
+	part.Name = "TrunkMesh"
+	local result, id = AssetService:CreateAssetAsync(
+		part,
+		Enum.AssetType.Model,
+		{ Name = `MT_TrunkCol_{libModel.Name}`, Description = "Mystical Tree trunk collision" }
+	)
+	if result ~= Enum.CreateAssetResult.Success then
+		return nil
+	end
+	local col =
+		game:GetService("InsertService"):LoadAsset(id):FindFirstChildWhichIsA("MeshPart", true) :: MeshPart
+	local old = libModel:FindFirstChild("TrunkMesh")
+	if old then
+		old:Destroy()
+	end
+	col.Name = "TrunkMesh"
+	col.Transparency = 1
+	col.CanCollide = false
+	col.CanQuery = false
+	col.CanTouch = false
+	col.Anchored = true
+	col.CastShadow = false
+	col:SetAttribute("AssetId", id)
+	col.Parent = libModel
+	return id
 end
 
 return TrunkFit
