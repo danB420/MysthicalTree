@@ -29,6 +29,25 @@ local function polar(r: number, deg: number): Vector3
 end
 local LAKE = polar(788, 22)
 local LAKE_R = 120
+-- Irregular, elongated lake: radius varies with angle (long axis LAKE_AXIS) plus noise lobes
+local LAKE_AXIS = 30
+local function lakeR(deg: number): number
+	local a = math.rad(deg)
+	local stretch = 1 + 0.32 * math.cos(2 * math.rad(deg - LAKE_AXIS))
+	local lobes = math.noise(math.cos(a) * 1.3, math.sin(a) * 1.3, 4.2) * 0.32
+		+ math.noise(math.cos(a) * 3.1, math.sin(a) * 3.1, 9.7) * 0.1
+	return LAKE_R * stretch * (1 + lobes)
+end
+local function lakeAngle(p: Vector3): number
+	return math.deg(math.atan2(p.Z - LAKE.Z, p.X - LAKE.X))
+end
+-- Signed horizontal distance from the shoreline (negative = in the water)
+local function lakeDist(p: Vector3): number
+	return math.sqrt((p.X - LAKE.X) ^ 2 + (p.Z - LAKE.Z) ^ 2) - lakeR(lakeAngle(p))
+end
+local function lakeEdge(deg: number, pad: number): Vector3
+	return LAKE + polar(lakeR(deg) + pad, deg)
+end
 local RUINS = polar(712, -24)
 local GROVE = polar(1275, -4)
 local GROVE_R = 70
@@ -103,10 +122,10 @@ end
 local GATE = Vector3.new(GROVE.X - GROVE_R - 50, 0, GROVE.Z)
 local PATHS: { { Vector3 } } = {
 	{ Vector3.new(BRIDGE_X + 10, 0, 0), polar(420, -6), CROSS },
-	{ CROSS, polar(660, 14), edgeToward(LAKE, LAKE_R + 30, CROSS) },
+	{ CROSS, polar(660, 14), lakeEdge(lakeAngle(CROSS), 30) },
 	{ CROSS, polar(638, -12), edgeToward(RUINS, 75, CROSS) },
 	{ CROSS, polar(938, 8), GATE },
-	{ edgeToward(LAKE, LAKE_R + 30, GROVE), polar(1065, 20), GATE + Vector3.new(0, 0, 40) },
+	{ lakeEdge(lakeAngle(GROVE), 30), polar(1065, 20), GATE + Vector3.new(0, 0, 40) },
 	{ edgeToward(RUINS, 75, GROVE), polar(998, -22), GATE - Vector3.new(0, 0, 40) },
 }
 local function bezier(pth: { Vector3 }, t: number): Vector3
@@ -147,11 +166,14 @@ end
 
 -- Sunlit clearings: POIs plus four Golden Apple glades
 local APPLE_CLEARINGS = { polar(922, 31), polar(1095, -12), polar(480, -30), polar(862, -37) }
-local CLEARINGS: { { any } } = { { CROSS, 70 }, { LAKE, LAKE_R + 40 }, { RUINS, 115 }, { GROVE, GROVE_R + 45 } }
+local CLEARINGS: { { any } } = { { CROSS, 70 }, { RUINS, 115 }, { GROVE, GROVE_R + 45 } }
 for _, c in APPLE_CLEARINGS do
 	table.insert(CLEARINGS, { c, 50 })
 end
 local function inClearing(p: Vector3, pad: number): boolean
+	if lakeDist(p) < 40 + pad then
+		return true
+	end
 	for _, c in CLEARINGS do
 		local q = c[1] :: Vector3
 		if math.sqrt((p.X - q.X) ^ 2 + (p.Z - q.Z) ^ 2) < (c[2] :: number) + pad then
@@ -200,7 +222,7 @@ function Blockout.terrain()
 	for _ = 1, 160 do
 		local x, z = RNG:NextNumber(FOREST_MIN_R, INNER_R), RNG:NextNumber(-INNER_R, INNER_R)
 		local r = RNG:NextNumber(40, 110)
-		if inForestWedge(x, z, r + 30) and (Vector3.new(x, 0, z) - LAKE).Magnitude > LAKE_R + r + 40 then
+		if inForestWedge(x, z, r + 30) and lakeDist(Vector3.new(x, 0, z)) > r + 40 then
 			Terrain:FillBall(Vector3.new(x, forestHeight(x, z) - r * 0.8, z), r, Enum.Material.Grass)
 		end
 	end
@@ -218,16 +240,30 @@ function Blockout.terrain()
 		end
 	end
 	task.wait()
-	-- Lake: mossy earth shore (no beach), water surface at y=0
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -1, LAKE.Z), 2, LAKE_R + 16, Enum.Material.Ground)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, 4, LAKE.Z), 50, LAKE_R, Enum.Material.Air)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -16, LAKE.Z), 4, LAKE_R, Enum.Material.Mud)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -7, LAKE.Z), 14, LAKE_R, Enum.Material.Water)
-	-- Top 4-stud voxel layer must be cleared first or the shore material stays on top of the water
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -2, LAKE.Z), 4, LAKE_R - 2, Enum.Material.Air)
-	Terrain:FillCylinder(CFrame.new(LAKE.X, -2, LAKE.Z), 4, LAKE_R - 2, Enum.Material.Water)
+	-- Lake: irregular elongated basin, mossy earth shore (no beach), water surface at y=0, deeper in the middle.
+	-- Two passes so the shore ring never overwrites water. The column is cleared to Air first, otherwise the
+	-- top 4-stud voxel layer keeps the shore material over the water.
+	local reach = LAKE_R * 1.9 + 24
+	for pass = 1, 2 do
+		for gx = -reach, reach, 7 do
+			for gz = -reach, reach, 7 do
+				local p = LAKE + Vector3.new(gx, 0, gz)
+				local d = lakeDist(p)
+				-- square 7x7 columns tile exactly, so the water has no seams or dots
+				if pass == 1 and d >= 0 and d < 16 then
+					Terrain:FillBlock(CFrame.new(p.X, -1, p.Z), Vector3.new(7, 2, 7), Enum.Material.Ground)
+				elseif pass == 2 and d < 0 then
+					local depth = math.clamp(-d / 4, 4, 14)
+					Terrain:FillBlock(CFrame.new(p.X, 12 - depth / 2, p.Z), Vector3.new(7, 24 + depth, 7), Enum.Material.Air)
+					Terrain:FillBlock(CFrame.new(p.X, -depth - 2, p.Z), Vector3.new(7, 4, 7), Enum.Material.Mud)
+					Terrain:FillBlock(CFrame.new(p.X, -depth / 2, p.Z), Vector3.new(7, depth, 7), Enum.Material.Water)
+				end
+			end
+			task.wait()
+		end
+	end
 	for deg = 0, 359, 6 do
-		local p = LAKE + polar(LAKE_R + RNG:NextNumber(4, 14), deg)
+		local p = lakeEdge(deg, RNG:NextNumber(4, 14))
 		Terrain:FillCylinder(CFrame.new(p.X, -0.6, p.Z), 1.5, RNG:NextNumber(6, 12), Enum.Material.LeafyGrass)
 	end
 	task.wait()
@@ -276,6 +312,7 @@ end
 -- "none" = walk-through foliage, anything else = full mesh collision.
 local COLLISION: { [string]: string } = {
 	Willow = "trunk",
+	EnchantedWillow = "trunk",
 	BroadTree = "trunk",
 	GoldenAppleTree = "trunk",
 	Bush = "none",
@@ -509,15 +546,32 @@ function Blockout.forest(world: Instance)
 	local forest = folder("EnchantedForest", world)
 	local props = folder("Props", forest)
 	local trees = folder("Trees", forest)
-	local cavePos = LAKE + polar(LAKE_R + 45, 40)
+	local cavePos = lakeEdge(40, 45)
 
-	-- Tree footprint hash so crowns overlap but trunks never crowd
+	-- Trees: every tree reserves its crown footprint, so crowns never touch (owner, 2026-12-19)
+	local crownCache: { [string]: number } = {}
+	local function crownR(kind: string, scale: number): number
+		local base = crownCache[kind]
+		if not base then
+			local src = libraryModel(kind)
+			if src then
+				local _, s = src:GetBoundingBox()
+				local nh = (src:GetAttribute("NominalHeight") :: number?) or 40
+				local st = (src:GetAttribute("Stretch") :: number?) or 1
+				base = math.max(s.X, s.Z) / s.Y * nh * st / 2
+			else
+				base = 20
+			end
+			crownCache[kind] = base
+		end
+		return (base :: number) * scale
+	end
 	local occ: { [string]: { { any } } } = {}
 	local OCELL = 60
 	local function free(p: Vector3, rad: number): boolean
 		local cx, cz = p.X // OCELL, p.Z // OCELL
-		for dx = -2, 2 do
-			for dz = -2, 2 do
+		for dx = -3, 3 do
+			for dz = -3, 3 do
 				local l = occ[`{cx + dx},{cz + dz}`]
 				if l then
 					for _, o in l do
@@ -551,13 +605,16 @@ function Blockout.forest(world: Instance)
 		end
 		return m
 	end
+	local function have(kind: string): string
+		return if libraryModel(kind) then kind else "BroadTree"
+	end
 
 	-- 1. Elder trees: huge landmarks framing the crossroads, ruins, lake and the guardian gate
 	local ELDERS = {
 		CROSS + Vector3.new(40, 0, 95),
 		CROSS + Vector3.new(-30, 0, -100),
 		RUINS + polar(150, 200),
-		LAKE + polar(LAKE_R + 95, 150),
+		lakeEdge(150, 95),
 		GATE + Vector3.new(-20, 0, 115),
 		GATE + Vector3.new(-20, 0, -115),
 		polar(998, -4),
@@ -567,77 +624,75 @@ function Blockout.forest(world: Instance)
 	}
 	for _, p in ELDERS do
 		if inForestWedge(p.X, p.Z, 40) and distToPath(p) > 30 and not inClearing(p, 10) then
-			local m = tree("BroadTree", p, RNG:NextNumber(1.55, 1.75), 38)
+			local sc = RNG:NextNumber(1.55, 1.75)
+			local m = tree("BroadTree", p, sc, crownR("BroadTree", sc) * 0.8)
 			if m then
 				m:SetAttribute("Elder", true)
 			end
 		end
 	end
-	-- 2. Willows ringing the lake (leave the path end and the cave mouth open)
-	for deg = 0, 359, 11 do
-		local p = LAKE + polar(LAKE_R + RNG:NextNumber(18, 48), deg + RNG:NextNumber(-4, 4))
+	-- 2. Willows along the lake shore (leave the path end and the cave mouth open)
+	local willowKind = have("EnchantedWillow")
+	willowKind = if willowKind == "BroadTree" then "Willow" else willowKind
+	for deg = 0, 359, 9 do
+		local p = lakeEdge(deg + RNG:NextNumber(-4, 4), RNG:NextNumber(14, 40))
 		if distToPath(p) > 16 and (p - cavePos).Magnitude > 55 and inForestWedge(p.X, p.Z, 20) then
-			tree("Willow", p, RNG:NextNumber(0.85, 1.2), 17)
+			local sc = RNG:NextNumber(0.85, 1.2)
+			tree(willowKind, p, sc, crownR(willowKind, sc) * 0.8)
 		end
 	end
-	-- 3. Avenues: paired trees on both path sides so the crowns arch over the stones
-	for _, pth in PATHS do
-		local n = math.ceil(((pth[2] - pth[1]).Magnitude + (pth[3] - pth[2]).Magnitude) / 70)
-		for i = 1, n - 1 do
-			local t = i / n
-			local p = bezier(pth, t)
-			local tan = (pth[1] * (-2 * (1 - t)) + pth[2] * (2 - 4 * t) + pth[3] * (2 * t)).Unit
-			local side = Vector3.new(-tan.Z, 0, tan.X)
-			for _, s in { if i % 2 == 0 then 1 else -1 } do
-				local q = p + side * s * RNG:NextNumber(24, 30) + tan * RNG:NextNumber(-6, 6)
-				if
-					inForestWedge(q.X, q.Z, 20)
-					and not inClearing(q, 10)
-					and q.Magnitude > 420
-					and distToPath(q) > 18
-				then
-					tree("BroadTree", q, RNG:NextNumber(0.95, 1.15), 18)
-				end
+	-- 3. The forest itself: Poisson-disc darts. A low-frequency stand field decides where trees grow
+	-- (dense stands, thinning edges, open meadows on purpose); species grow in patches like real woods.
+	local function speciesAt(p: Vector3): string
+		local v = math.noise(p.X / 320, p.Z / 320, 11.3) + RNG:NextNumber(-0.12, 0.12)
+		if v < -0.22 then
+			return have("Rootspire")
+		elseif v > 0.22 then
+			return have("Shadewarden")
+		end
+		return "BroadTree"
+	end
+	local function stand(p: Vector3): number
+		local g = groveDensity(p.X, p.Z)
+		local edge = math.clamp((p.Magnitude - 400) / 200, 0.25, 1) -- thinner close to the hub
+		return math.clamp((g - 0.05) / 0.4, 0, 1) * edge
+	end
+	for _ = 1, 45000 do
+		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
+		if inForestWedge(p.X, p.Z, 25) and RNG:NextNumber() < stand(p) then
+			local kind = speciesAt(p)
+			local sc = RNG:NextNumber(0.85, 1.2) * (if RNG:NextNumber() < 0.08 then 1.25 else 1)
+			local cr = crownR(kind, sc)
+			-- crowns may overhang a path a little, never fill a clearing
+			if distToPath(p) > cr * 0.45 + 8 and not inClearing(p, cr * 0.5) then
+				tree(kind, p, sc, cr * 0.68)
 			end
 		end
 	end
-	-- 4. Deep groves: Poisson-style fill, glades left open where groveDensity is low, thinner near the hub
-	for _ = 1, 60000 do
-		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
-		if
-			inForestWedge(p.X, p.Z, 25)
-			and groveDensity(p.X, p.Z) > 0.3
-			and not inClearing(p, 15)
-			and distToPath(p) > 22
-		then
-			local edge = math.clamp((p.Magnitude - 420) / 165, 0, 1)
-			local sc = RNG:NextNumber(0.85, 1.25)
-			tree("BroadTree", p, sc, 28 * sc * (1 + (1 - edge) * 1.5))
-		end
-	end
 	task.wait()
-
-	-- Golden Apple trees: three in each sunlit apple glade (food gathering points)
-	-- Young trees: a mid layer filling the gaps between the giants
+	-- 4. Young understory trees: in the gaps of the stands, never under a crown
 	local young = 0
 	for _ = 1, 20000 do
-		if young >= 320 then
+		if young >= 180 then
 			break
 		end
 		local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
 		if
 			inForestWedge(p.X, p.Z, 15)
-			and groveDensity(p.X, p.Z) > 0.18
+			and stand(p) > 0.2
 			and not inClearing(p, 5)
-			and distToPath(p) > 14
+			and distToPath(p) > 12
 			and p.Magnitude > 450
 		then
-			if tree("BroadTree", p, RNG:NextNumber(0.38, 0.55), 9) then
+			local kind = have("Starbloom")
+			local sc = RNG:NextNumber(0.45, 0.65)
+			if tree(kind, p, sc, crownR(kind, sc) * 0.8) then
 				young += 1
 			end
 		end
 	end
 	task.wait()
+
 	local food = folder("GoldenAppleTrees", forest)
 	for _, c in APPLE_CLEARINGS do
 		for k = 0, 2 do
@@ -671,7 +726,7 @@ function Blockout.forest(world: Instance)
 			if
 				inForestWedge(p.X, p.Z, 12)
 				and distToPath(p) > 9
-				and (p - LAKE).Magnitude > LAKE_R + 8
+				and lakeDist(p) > 8
 				and (p - GROVE).Magnitude > GROVE_R + 10
 				and accept(p)
 			then
@@ -705,7 +760,7 @@ function Blockout.forest(world: Instance)
 		return not inClearing(p, 0) or RNG:NextNumber() < 0.2
 	end, props)
 	for deg = 0, 359, 23 do
-		local p = LAKE + polar(LAKE_R + RNG:NextNumber(2, 10), deg + RNG:NextNumber(-6, 6))
+		local p = lakeEdge(deg + RNG:NextNumber(-6, 6), RNG:NextNumber(2, 10))
 		if distToPath(p) > 14 then
 			placeProp(
 				"RockLarge",
@@ -902,11 +957,12 @@ function Blockout.forest(world: Instance)
 	end
 	emitter(RUINS + Vector3.new(0, 8, 0), Vector3.new(140, 10, 140), "Sparkles")
 	emitter(Vector3.new(GROVE.X, forestHeight(GROVE.X, GROVE.Z) + 8, GROVE.Z), Vector3.new(160, 12, 160), "Sparkles")
-	emitter(LAKE + Vector3.new(0, 2, 0), Vector3.new(LAKE_R * 1.6, 2, LAKE_R * 1.6), "Mist")
+	emitter(LAKE + Vector3.new(0, 2, 0), Vector3.new(LAKE_R * 2.4, 2, LAKE_R * 2.4), "Mist")
 
 	-- Lotus floating on the lake (surface y = 0)
 	for _ = 1, 36 do
-		local a, r = RNG:NextNumber(0, 6.28), RNG:NextNumber(15, LAKE_R - 15)
+		local a = RNG:NextNumber(0, 6.28)
+		local r = RNG:NextNumber(15, lakeR(math.deg(a)) - 15)
 		placeProp(
 			"Lotus",
 			CFrame.new(LAKE.X + math.cos(a) * r, -0.3, LAKE.Z + math.sin(a) * r)
@@ -1134,14 +1190,15 @@ function Blockout.glow(world: Instance)
 	end
 	-- Lake: violet glow on the water's edge, a wooden dock with a warm lantern at the path end
 	for deg = 0, 359, 45 do
-		light(anchor(LAKE + polar(LAKE_R - 6, deg) + Vector3.new(0, 2, 0), "LakeGlow"), VIOLET, 36, 1.5)
+		light(anchor(lakeEdge(deg, -10) + Vector3.new(0, 2, 0), "LakeGlow"), VIOLET, 36, 1.5)
 	end
 	local dir = (CROSS - LAKE).Unit
 	local dock = Instance.new("Model")
 	dock.Name = "Dock"
 	placeholder(dock)
-	local d0 = LAKE + dir * (LAKE_R + 18)
-	local d1 = LAKE + dir * (LAKE_R - 28)
+	local dang = math.deg(math.atan2(dir.Z, dir.X))
+	local d0 = lakeEdge(dang, 18)
+	local d1 = lakeEdge(dang, -28)
 	local mid = (d0 + d1) / 2
 	part({
 		Name = "Deck",
@@ -1241,7 +1298,7 @@ function Blockout.glow(world: Instance)
 			break
 		end
 		local c = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
-		if inForestWedge(c.X, c.Z, 15) and distToPath(c) > 8 and (c - LAKE).Magnitude > LAKE_R + 4 then
+		if inForestWedge(c.X, c.Z, 15) and distToPath(c) > 8 and lakeDist(c) > 4 then
 			beds += 1
 			local col = FLOWER[RNG:NextInteger(1, #FLOWER)]
 			local firstF: BasePart? = nil
@@ -1366,7 +1423,7 @@ function Blockout.dress(world: Instance)
 	end
 	for i, m in trees:GetChildren() do
 		local tc = m:FindFirstChild("TrunkCollider")
-		if m:IsA("Model") and tc and tc:IsA("BasePart") and (m.Name == "BroadTree" or m.Name == "Willow") then
+		if m:IsA("Model") and tc and tc:IsA("BasePart") and m.Name == "Willow" then
 			local _, sz = m:GetBoundingBox()
 			local scale = sz.Y / (if m.Name == "Willow" then 75 else 110)
 			local kind = if m.Name == "Willow"
@@ -1421,7 +1478,7 @@ function Blockout.dress(world: Instance)
 				break
 			end
 			local p = Vector3.new(RNG:NextNumber(FOREST_MIN_R, INNER_R), 0, RNG:NextNumber(-INNER_R, INNER_R))
-			if inForestWedge(p.X, p.Z, 15) and distToPath(p) > 7 and (p - LAKE).Magnitude > LAKE_R + 4 then
+			if inForestWedge(p.X, p.Z, 15) and distToPath(p) > 7 and lakeDist(p) > 4 then
 				local m = at("GlowFlowers", p, forestHeight(p.X, p.Z), RNG:NextNumber(0.7, 1.6), f)
 				n += 1
 				if n % 3 == 0 then
@@ -1509,7 +1566,7 @@ function Blockout.dress(world: Instance)
 
 	-- 7. Lake: wooden dock at the path end, cattails along the shore, lily pads on the water
 	local dir = (CROSS - LAKE).Unit
-	local dockPos = LAKE + dir * (LAKE_R - 8)
+	local dockPos = lakeEdge(math.deg(math.atan2(dir.Z, dir.X)), -8)
 	if has("Dock") then
 		local old = forest:FindFirstChild("Dock")
 		if old then
@@ -1526,7 +1583,7 @@ function Blockout.dress(world: Instance)
 	local shore = folder("LakeShore", forest)
 	if has("Cattails") then
 		for deg = 0, 359, 9 do
-			local p = LAKE + polar(LAKE_R + RNG:NextNumber(-5, 6), deg + RNG:NextNumber(-3, 3))
+			local p = lakeEdge(deg + RNG:NextNumber(-3, 3), RNG:NextNumber(-5, 6))
 			if (p - dockPos).Magnitude > 22 and distToPath(p) > 10 then
 				at("Cattails", p, -0.5, RNG:NextNumber(0.8, 1.4), shore)
 			end
@@ -1534,7 +1591,8 @@ function Blockout.dress(world: Instance)
 	end
 	if has("LilyPads") then
 		for _ = 1, 28 do
-			local p = LAKE + polar(RNG:NextNumber(20, LAKE_R - 14), RNG:NextNumber(0, 360))
+			local a = RNG:NextNumber(0, 360)
+			local p = LAKE + polar(RNG:NextNumber(20, lakeR(a) - 14), a)
 			if (p - dockPos).Magnitude > 20 then
 				at("LilyPads", p, -0.4, RNG:NextNumber(0.8, 1.6), shore)
 			end
@@ -1761,6 +1819,7 @@ end
 local MOOD_FOLIAGE: { [string]: Color3 } = {
 	BroadTree = Color3.new(0.6, 0.8, 0.6),
 	Willow = Color3.new(0.55, 0.75, 0.7),
+	EnchantedWillow = Color3.new(0.5, 0.85, 0.6),
 	Moonweaver = Color3.new(0.45, 0.9, 0.5),
 	Starbloom = Color3.new(0.5, 0.9, 0.55),
 	Shadewarden = Color3.new(0.55, 0.85, 0.6),
