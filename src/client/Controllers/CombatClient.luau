@@ -361,12 +361,6 @@ local function onPressed(verb: string)
 		if not HOLD_KINDS[w.basic.kind] then
 			use("basic", nil)
 		end
-	elseif verb == "Defense" then
-		if now < (cooldownUntil.defense or 0) then
-			return
-		end
-		pressedAt.Defense = now
-		use("defense", nil)
 	elseif verb == "Signature" then
 		if now < (cooldownUntil.signature or 0) then
 			return
@@ -380,8 +374,6 @@ local function onReleased(verb: string)
 	if verb == "Attack" and pressedAt.Attack and HOLD_KINDS[w.basic.kind] then
 		use("basic", math.min(os.clock() - pressedAt.Attack, 9))
 		pressedAt.Attack = nil
-	elseif verb == "Defense" and w.defense.kind == "Block" then
-		use("release", nil)
 	end
 end
 
@@ -416,24 +408,6 @@ local function missile(
 		CFrame = CFrame.lookAt(to, to + (to - from)),
 	}):Play()
 	Debris:AddItem(p, duration + 0.05)
-end
-
-local function bubble(model: Instance, color: Color3, seconds: number, size: number)
-	local root = rootOf(model)
-	if not root then
-		return
-	end
-	local b = flatPart(color, 0.75, Enum.PartType.Ball)
-	b.Material = Enum.Material.ForceField
-	b.Size = Vector3.one * size
-	b.CFrame = root.CFrame
-	local w = Instance.new("WeldConstraint")
-	w.Part0 = root
-	w.Part1 = b
-	b.Anchored = false
-	b.Massless = true
-	w.Parent = b
-	Debris:AddItem(b, seconds)
 end
 
 local markHighlight: Highlight? = nil
@@ -492,9 +466,6 @@ function CombatClient.start()
 		elseif t == "wispzap" and from and to then
 			streak(from, to, NECRO, 0.15, 0.15)
 			return
-		elseif t == "blink" and from and to then
-			streak(from, to, MAGE, 0.6, 0.3)
-			return
 		elseif t == "burst" and typeof(ev.pos) == "Vector3" then
 			local r, d = tonumber(ev.radius) or 8, tonumber(ev.duration) or 0.9
 			ringMarker(ev.pos, r, d)
@@ -531,15 +502,9 @@ function CombatClient.start()
 			end
 		elseif t == "mark" then
 			showMark(target)
-		elseif t == "ward" then
-			bubble(target, NECRO, tonumber(ev.duration) or 8, 7)
 		elseif t == "rally" then
 			flash(target, NECRO, tonumber(ev.duration) or 6)
 			floatText(target, "Rally!", NECRO, 1)
-		elseif t == "roll" then
-			flash(target, ARROW, 0.35)
-		elseif t == "parry" then
-			floatText(target, "Perfect block!", Color3.fromRGB(255, 240, 160), 0.9)
 		elseif t == "levelup" then
 			floatText(target, `Level {ev.level}!`, Color3.fromRGB(255, 220, 120), 2)
 		elseif t == "death" then

@@ -1,7 +1,7 @@
 --!strict
 -- Weapon definitions. Stable ids; display names are never keys. Values PROVISIONAL.
--- Every weapon has three abilities: basic (free, no resource), defense (right click) and signature (E).
--- Basic attacks never cost a resource (GDD §10/§11); defense and signature use cooldowns that Focus shortens.
+-- Every weapon has a basic attack (LMB, free, no resource) and ONE signature ability (E) on a cooldown
+-- that Focus shortens (GDD §11; dan 2026-12-19: the player has no abilities of their own, only the weapon's one).
 
 export type Class = "Warrior" | "Mage" | "Ranger" | "Summoner"
 
@@ -10,10 +10,6 @@ export type AbilityKind =
 	| "Bolt" -- magic projectile
 	| "Arrow" -- hold to draw; damage scales with draw
 	| "Mark" -- marks a creature for the Summoner's companions (no damage)
-	| "Block" -- hold: frontal damage reduction, perfect block staggers
-	| "Blink" -- short teleport
-	| "Roll" -- dash with a moment of invulnerability
-	| "Ward" -- damage-absorbing shield
 	| "Lunge" -- dash forward and strike
 	| "Burst" -- delayed ground circle at the aim point
 	| "Pierce" -- line shot through every creature
@@ -30,8 +26,8 @@ export type AbilityDef = {
 	range: number,
 	radius: number?, -- area / arc width / hit width
 	speed: number?, -- projectile studs per second, dash speed
-	duration: number?, -- buff, shield, delay or i-frame length
-	amount: number?, -- shield HP, perfect-block window, buff strength
+	duration: number?, -- buff, delay or draw time
+	amount: number?, -- heavy multiplier, buff strength
 	status: StatusSpec?,
 }
 
@@ -46,7 +42,6 @@ export type WeaponDef = {
 	comboWindow: number?,
 	arcDegrees: number?,
 	basic: AbilityDef,
-	defense: AbilityDef,
 	signature: AbilityDef,
 	placeholder: boolean, -- model, animation and VFX are placeholders
 }
@@ -71,16 +66,6 @@ local Weapons: { [string]: WeaponDef } = {
 			range = 8,
 			amount = 2.2,
 		}, -- amount = heavy multiplier
-		defense = {
-			id = "block",
-			name = "Block",
-			kind = "Block",
-			cooldown = 0.6,
-			damage = 0,
-			range = 0,
-			amount = 0.25,
-			radius = 0.8,
-		}, -- amount = perfect window, radius = reduction
 		signature = {
 			id = "rising_slash",
 			name = "Rising Slash",
@@ -111,18 +96,6 @@ local Weapons: { [string]: WeaponDef } = {
 			speed = 90,
 			radius = 2.5,
 		},
-		defense = { id = "blink", name = "Blink", kind = "Blink", cooldown = 6, damage = 0, range = 12 },
-		signature = {
-			id = "arcane_burst",
-			name = "Arcane Burst",
-			kind = "Burst",
-			cooldown = 10,
-			damage = 3,
-			range = 45,
-			radius = 9,
-			duration = 0.9,
-			status = { kind = "Slow", duration = 3, magnitude = 0.5 },
-		},
 		placeholder = true,
 	},
 	w_bow_starter = {
@@ -143,16 +116,6 @@ local Weapons: { [string]: WeaponDef } = {
 			radius = 2.5,
 			duration = 1,
 		}, -- duration = full draw time
-		defense = {
-			id = "roll",
-			name = "Dodge Roll",
-			kind = "Roll",
-			cooldown = 4,
-			damage = 0,
-			range = 14,
-			speed = 55,
-			duration = 0.35,
-		},
 		signature = {
 			id = "pinning_shot",
 			name = "Pinning Shot",
@@ -181,16 +144,6 @@ local Weapons: { [string]: WeaponDef } = {
 			range = 60,
 			radius = 3,
 		},
-		defense = {
-			id = "bone_ward",
-			name = "Bone Ward",
-			kind = "Ward",
-			cooldown = 12,
-			damage = 0,
-			range = 0,
-			amount = 30,
-			duration = 8,
-		},
 		signature = {
 			id = "rally",
 			name = "Rally",
@@ -207,7 +160,6 @@ local Weapons: { [string]: WeaponDef } = {
 
 for _, w in Weapons do
 	table.freeze(w.basic)
-	table.freeze(w.defense)
 	table.freeze(w.signature)
 	table.freeze(w)
 end

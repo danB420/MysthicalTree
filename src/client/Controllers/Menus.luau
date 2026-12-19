@@ -38,7 +38,7 @@ local RARITY_COLOR: { [string]: Color3 } = {
 	Secret = Color3.fromRGB(140, 255, 245),
 }
 local TIERS = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
-local SLOT_KEYS = { basic = "LMB", defense = "RMB", signature = "E" }
+local SLOT_KEYS = { basic = "LMB", signature = "E" }
 
 local Menus = {}
 
@@ -264,7 +264,7 @@ local function renderInventory(snap: any)
 				local usable = w.class == p.class
 				rowWithButton(
 					panelBody,
-					`{w.displayName}  ({w.class}, {w.rarity})  ·  {w.basic.name} / {w.defense.name} / {w.signature.name}`,
+					`{w.displayName}  ({w.class}, {w.rarity})  ·  {w.basic.name} / {w.signature.name}`,
 					if equipped then ACCENT else nil,
 					if equipped or not usable then nil else "Equip",
 					function()
@@ -454,7 +454,6 @@ local function buildClassPicker()
 		label(card, c.blurb, 14, TEXT).Size = UDim2.new(1, 0, 0, 40)
 		label(card, `Weapon: {w.displayName}`, 13, DIM)
 		label(card, `LMB  {w.basic.name}`, 13, TEXT)
-		label(card, `RMB  {w.defense.name}`, 13, TEXT)
 		label(card, `E  {w.signature.name}`, 13, TEXT)
 		card.Activated:Connect(function()
 			Net.fire("ChooseClass", id)
@@ -507,14 +506,14 @@ local function buildHud()
 	bar.BackgroundTransparency = 1
 	bar.AnchorPoint = Vector2.new(0.5, 1)
 	bar.Position = UDim2.new(0.5, 0, 1, -92)
-	bar.Size = UDim2.fromOffset(3 * 110 + 20, 54)
+	bar.Size = UDim2.fromOffset(2 * 110 + 20, 54)
 	bar.Parent = gui
 	local layout = Instance.new("UIListLayout")
 	layout.FillDirection = Enum.FillDirection.Horizontal
 	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	layout.Padding = UDim.new(0, 10)
 	layout.Parent = bar
-	for _, slot in { "basic", "defense", "signature" } do
+	for _, slot in { "basic", "signature" } do
 		local f = Instance.new("TextButton")
 		f.Text = ""
 		f.AutoButtonColor = false
@@ -539,7 +538,7 @@ local function buildHud()
 		shade.Parent = f
 		abilitySlots[slot] = { name = name, shade = shade }
 		-- touch: the slot itself is the button
-		local verb = if slot == "basic" then "Attack" elseif slot == "defense" then "Defense" else "Signature"
+		local verb = if slot == "basic" then "Attack" else "Signature"
 		Input.bindTouchButton(f, verb :: any)
 	end
 
@@ -588,7 +587,6 @@ local function updateHud(snap: any)
 		local w = WeaponDefs[p.equipped or ""] or (p.class and WeaponDefs[Classes[p.class].starterWeapon])
 		if w then
 			abilitySlots.basic.name.Text = w.basic.name
-			abilitySlots.defense.name.Text = w.defense.name
 			abilitySlots.signature.name.Text = w.signature.name
 		end
 	end

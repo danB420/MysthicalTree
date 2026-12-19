@@ -94,7 +94,47 @@ local function spawnCharacter(player: Player)
 	end
 end
 
+-- Roblox's Character Controller Library adds object-interaction abilities (Grab, Throw, Trigger, ...)
+-- bound to E / LMB / Q / F / G. They clash with our weapon controls and make the character walk off
+-- to reach objects (dan 2026-12-19: "my player walks by himself"), so they are removed on spawn.
+local CCL_REMOVE = {
+	"PlanGrab",
+	"Grab",
+	"Reaching",
+	"Hold",
+	"Holding",
+	"Throw",
+	"Manipulate",
+	"OrientHeld",
+	"PositionHeld",
+	"TriggerHeld",
+}
+
+local function stripInteractAbilities(char: Model)
+	task.spawn(function()
+		local deadline = os.clock() + 10
+		local folder: Instance? = nil
+		while char.Parent and os.clock() < deadline do
+			local actor = char:FindFirstChild("AbilityManagerActor")
+			folder = (actor and actor:FindFirstChild("Abilities")) or char:FindFirstChild("Abilities")
+			if folder and folder:FindFirstChild("Grab") then
+				break
+			end
+			task.wait(0.1)
+		end
+		if folder then
+			for _, name in CCL_REMOVE do
+				local ability = folder:FindFirstChild(name)
+				if ability then
+					ability:Destroy()
+				end
+			end
+		end
+	end)
+end
+
 local function onCharacterAdded(player: Player, char: Model)
+	stripInteractAbilities(char)
 	local hum = char:WaitForChild("Humanoid") :: Humanoid
 	Character.applyStats(player)
 	hum.Health = hum.MaxHealth

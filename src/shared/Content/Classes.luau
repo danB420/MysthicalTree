@@ -8,7 +8,7 @@ local Classes: { [string]: ClassDef } = {
 		id = "Warrior",
 		displayName = "Warrior",
 		starterWeapon = "w_sword_starter",
-		blurb = "Melee combos, heavy hits and blocking.",
+		blurb = "Melee combos and charged heavy hits.",
 	},
 	Mage = {
 		id = "Mage",

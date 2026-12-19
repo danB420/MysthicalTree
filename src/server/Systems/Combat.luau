@@ -25,16 +25,11 @@ type Agent = Creatures.Agent
 
 local COOLDOWN_TOLERANCE = 0.85 -- latency allowance on basic-attack spacing
 local HEAVY_HOLD = 0.6 -- seconds of hold that turn a combo swing into a heavy hit
-local BLOCK_ARC_DOT = 0.2 -- block covers roughly the front 155 degrees
 
 type PState = {
 	ready: { [string]: number }, -- slot -> os.clock() when usable
 	lastBasic: number,
 	combo: number,
-	blockSince: number?,
-	iframeUntil: number,
-	shieldHp: number,
-	shieldUntil: number,
 	mark: Agent?,
 	rallyUntil: number,
 	rallyAmount: number,
@@ -50,10 +45,6 @@ local function stateOf(player: Player): PState
 			ready = {},
 			lastBasic = -math.huge,
 			combo = 0,
-			blockSince = nil,
-			iframeUntil = 0,
-			shieldHp = 0,
-			shieldUntil = 0,
 			mark = nil,
 			rallyUntil = 0,
 			rallyAmount = 0,
@@ -207,21 +198,6 @@ local function doMark(player: Player, ab: AbilityDef, root: BasePart, aim: Vecto
 	})
 end
 
-local function doBlink(ab: AbilityDef, char: Model, root: BasePart, aim: Vector3)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { char }
-	params.RespectCanCollide = true
-	local from = root.Position
-	local hit = Workspace:Raycast(from, aim * ab.range, params)
-	local dist = if hit then math.max(0, hit.Distance - 2.5) else ab.range
-	local to = from + aim * dist
-	local ground = groundAt(to, { char })
-	to = Vector3.new(to.X, math.max(to.Y, ground.Y + 3), to.Z)
-	root.CFrame = CFrame.lookAt(to, to + aim)
-	Net.fireAll("CombatEvent", { t = "blink", target = char, from = from, to = to })
-end
-
 local function doBurst(
 	player: Player,
 	w: WeaponDef,
@@ -275,7 +251,7 @@ end
 
 -- Remote handler ---------------------------------------------------------------------------------------
 
-local SLOTS = { basic = true, defense = true, signature = true, release = true }
+local SLOTS = { basic = true, signature = true }
 
 local function validate(slot: any, aim: any, extra: any): boolean
 	if type(slot) ~= "string" or not SLOTS[slot] then
@@ -295,12 +271,7 @@ local function onUse(player: Player, slot: string, aimRaw: Vector3, extra: any)
 		return
 	end
 	local s = stateOf(player)
-	if slot == "release" then -- block released
-		s.blockSince = nil
-		char:SetAttribute("Blocking", false)
-		return
-	end
-	if StatusEffects.isStunned(player) or (s.blockSince and slot ~= "defense") then
+	if StatusEffects.isStunned(player) then
 		return
 	end
 	local aim = flat(aimRaw)
@@ -309,7 +280,10 @@ local function onUse(player: Player, slot: string, aimRaw: Vector3, extra: any)
 	end
 	aim = aim.Unit
 	local w = Weapons.getEquipped(player)
-	local ab: AbilityDef = (w :: any)[slot]
+	local ab: AbilityDef? = if slot == "basic" then w.basic else w.signature
+	if not ab then
+		return
+	end
 	local now = os.clock()
 	local d = derived(player)
 	local cd = if slot == "basic"
@@ -335,20 +309,6 @@ local function onUse(player: Player, slot: string, aimRaw: Vector3, extra: any)
 		projectile(player, w, ab, root, aim, 0.35 + 0.65 * draw / (ab.duration or 1), "arrow")
 	elseif kind == "Mark" then
 		doMark(player, ab, root, aim)
-	elseif kind == "Block" then
-		s.blockSince = now
-		char:SetAttribute("Blocking", true)
-	elseif kind == "Blink" then
-		doBlink(ab, char, root, aim)
-	elseif kind == "Roll" then
-		s.iframeUntil = now + (ab.duration or 0.35)
-		dash(root, aim, ab.speed or 55, ab.range / (ab.speed or 55))
-		Net.fireAll("CombatEvent", { t = "roll", target = char, duration = ab.duration })
-	elseif kind == "Ward" then
-		s.shieldHp = (ab.amount or 30) * d.powerMult
-		s.shieldUntil = now + (ab.duration or 8)
-		char:SetAttribute("Shield", s.shieldHp)
-		Net.fireAll("CombatEvent", { t = "ward", target = char, duration = ab.duration })
 	elseif kind == "Lunge" then
 		doLunge(player, w, ab, root, aim)
 	elseif kind == "Burst" then
@@ -366,46 +326,8 @@ local function onUse(player: Player, slot: string, aimRaw: Vector3, extra: any)
 	end
 end
 
--- Incoming damage: i-frames, Bone Ward shield, Block, then Defense.
-local function incoming(player: Player, amount: number, source: Instance?): number
-	local s = states[player]
-	local now = os.clock()
-	if s then
-		if now < s.iframeUntil then
-			return 0
-		end
-		if s.shieldHp > 0 and now < s.shieldUntil then
-			local absorbed = math.min(s.shieldHp, amount)
-			s.shieldHp -= absorbed
-			amount -= absorbed
-			local char = player.Character
-			if char then
-				char:SetAttribute("Shield", s.shieldHp)
-			end
-			if amount <= 0 then
-				return 0
-			end
-		end
-		local since = s.blockSince
-		local _, _, root = Character.getAlive(player)
-		local srcModel = if source and source:IsA("Model") then source else nil
-		local srcRoot = srcModel and srcModel.PrimaryPart
-		if since and root and srcRoot then
-			local w = Weapons.getEquipped(player)
-			local to = flat(srcRoot.Position - root.Position)
-			if to.Magnitude < 0.1 or to.Unit:Dot(root.CFrame.LookVector) > BLOCK_ARC_DOT then
-				if now - since <= (w.defense.amount or 0.25) then
-					local a = Creatures.fromModel(srcModel)
-					if a then
-						Creatures.applyStatus(a, "Stun", 1.2, 0, nil) -- perfect block staggers the attacker
-					end
-					Net.fireAll("CombatEvent", { t = "parry", target = player.Character })
-					return 0
-				end
-				amount *= 1 - (w.defense.radius or 0.8)
-			end
-		end
-	end
+-- Incoming damage: Defense mitigation.
+local function incoming(player: Player, amount: number, _source: Instance?): number
 	local defense = derived(player).defense
 	return amount * CombatConfig.DefenseK / (CombatConfig.DefenseK + defense)
 end
