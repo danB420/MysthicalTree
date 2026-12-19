@@ -254,9 +254,21 @@ function Blockout.terrain()
 					Terrain:FillBlock(CFrame.new(p.X, -1, p.Z), Vector3.new(7, 2, 7), Enum.Material.Ground)
 				elseif pass == 2 and d < 0 then
 					local depth = math.clamp(-d / 4, 4, 14)
-					Terrain:FillBlock(CFrame.new(p.X, 12 - depth / 2, p.Z), Vector3.new(7, 24 + depth, 7), Enum.Material.Air)
-					Terrain:FillBlock(CFrame.new(p.X, -depth - 2, p.Z), Vector3.new(7, 4, 7), Enum.Material.Mud)
-					Terrain:FillBlock(CFrame.new(p.X, -depth / 2, p.Z), Vector3.new(7, depth, 7), Enum.Material.Water)
+					Terrain:FillBlock(
+						CFrame.new(p.X, 12 - depth / 2, p.Z),
+						Vector3.new(7, 24 + depth, 7),
+						Enum.Material.Air
+					)
+					Terrain:FillBlock(
+						CFrame.new(p.X, -depth - 2, p.Z),
+						Vector3.new(7, 4, 7),
+						Enum.Material.Mud
+					)
+					Terrain:FillBlock(
+						CFrame.new(p.X, -depth / 2, p.Z),
+						Vector3.new(7, depth, 7),
+						Enum.Material.Water
+					)
 				end
 			end
 			task.wait()
@@ -371,6 +383,19 @@ local function placeProp(kind: string, base: CFrame, scale: number, parent: Inst
 			local tr = ((src:GetAttribute("TrunkRadius") :: number?) or 2.5) * scale
 			local th = ((src:GetAttribute("TrunkHeight") :: number?) or 20) * scale
 			addTrunkCollider(m, base, tr, th)
+			-- Precise fit from the mesh (TrunkFit). The cylinder above stays as a non-colliding reference
+			-- that later dressing steps read for trunk position and size.
+			local profile = src:GetAttribute("TrunkProfile") :: string?
+			local fitter = script.Parent:FindFirstChild("TrunkFit")
+			if profile and fitter then
+				local fit = Instance.new("Folder")
+				fit.Name = "TrunkFit"
+				(require :: any)(fitter).apply(m, profile, fit)
+				fit.Parent = m
+				local ref = m:FindFirstChild("TrunkCollider") :: BasePart
+				ref.CanCollide = false
+				ref.CanQuery = false
+			end
 		end
 	else
 		m = Instance.new("Model")
@@ -734,7 +759,8 @@ function Blockout.forest(world: Instance)
 					out,
 					placeProp(
 						kind,
-						CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+						CFrame.new(p.X, forestHeight(p.X, p.Z), p.Z)
+							* CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
 						RNG:NextNumber(minScale, maxScale),
 						into
 					)
@@ -883,7 +909,10 @@ function Blockout.forest(world: Instance)
 		local q = c[1] :: Vector3
 		if q ~= LAKE then
 			for _ = 1, 2 do
-				shaft(q + polar(RNG:NextNumber(0, (c[2] :: number) * 0.5), RNG:NextNumber(0, 360)), RNG:NextNumber(16, 26))
+				shaft(
+					q + polar(RNG:NextNumber(0, (c[2] :: number) * 0.5), RNG:NextNumber(0, 360)),
+					RNG:NextNumber(16, 26)
+				)
 			end
 		end
 	end
@@ -956,7 +985,11 @@ function Blockout.forest(world: Instance)
 		end
 	end
 	emitter(RUINS + Vector3.new(0, 8, 0), Vector3.new(140, 10, 140), "Sparkles")
-	emitter(Vector3.new(GROVE.X, forestHeight(GROVE.X, GROVE.Z) + 8, GROVE.Z), Vector3.new(160, 12, 160), "Sparkles")
+	emitter(
+		Vector3.new(GROVE.X, forestHeight(GROVE.X, GROVE.Z) + 8, GROVE.Z),
+		Vector3.new(160, 12, 160),
+		"Sparkles"
+	)
 	emitter(LAKE + Vector3.new(0, 2, 0), Vector3.new(LAKE_R * 2.4, 2, LAKE_R * 2.4), "Mist")
 
 	-- Lotus floating on the lake (surface y = 0)
@@ -984,7 +1017,8 @@ function Blockout.forest(world: Instance)
 	local chestPos = RUINS + polar(95, -60)
 	local chest = placeProp(
 		"ChestT1",
-		CFrame.new(chestPos.X, forestHeight(chestPos.X, chestPos.Z), chestPos.Z) * CFrame.Angles(0, math.rad(120), 0),
+		CFrame.new(chestPos.X, forestHeight(chestPos.X, chestPos.Z), chestPos.Z)
+			* CFrame.Angles(0, math.rad(120), 0),
 		1,
 		forest
 	)
@@ -1177,7 +1211,10 @@ function Blockout.glow(world: Instance)
 		m.Parent = stones
 	end
 	for k = 0, 6 do
-		monolith(RUINS + polar(RNG:NextNumber(85, 105), k * 51 + RNG:NextNumber(-10, 10)), RNG:NextNumber(12, 22))
+		monolith(
+			RUINS + polar(RNG:NextNumber(85, 105), k * 51 + RNG:NextNumber(-10, 10)),
+			RNG:NextNumber(12, 22)
+		)
 	end
 	for k = 0, 2 do
 		monolith(GATE + Vector3.new(-k * 45, 0, 30), RNG:NextNumber(16, 24))
@@ -1291,7 +1328,8 @@ function Blockout.glow(world: Instance)
 	end
 	-- Glowing flower beds on the forest floor
 	local flowers = folder("GlowFlowers", forest)
-	local FLOWER = { Color3.fromRGB(150, 110, 255), Color3.fromRGB(110, 200, 255), Color3.fromRGB(255, 140, 230) }
+	local FLOWER =
+		{ Color3.fromRGB(150, 110, 255), Color3.fromRGB(110, 200, 255), Color3.fromRGB(255, 140, 230) }
 	local beds = 0
 	for _ = 1, 3000 do
 		if beds >= 170 then
@@ -1343,7 +1381,12 @@ function Blockout.glow(world: Instance)
 	if propsF then
 		for _, m in propsF:GetChildren() do
 			if m:IsA("Model") and m.Name == "Lotus" then
-				light(anchor(m:GetPivot().Position + Vector3.new(0, 1.5, 0), "LotusGlow"), Color3.fromRGB(255, 150, 230), 12, 1.5)
+				light(
+					anchor(m:GetPivot().Position + Vector3.new(0, 1.5, 0), "LotusGlow"),
+					Color3.fromRGB(255, 150, 230),
+					12,
+					1.5
+				)
 			end
 		end
 	end
@@ -1358,8 +1401,14 @@ function Blockout.glow(world: Instance)
 			e.Lifetime = NumberRange.new(5, 9)
 			e.Speed = NumberRange.new(0.2, 0.8)
 			e.SpreadAngle = Vector2.new(180, 180)
-			e.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(0.5, 0.45), NumberSequenceKeypoint.new(1, 0.2) })
-			e.Color = ColorSequence.new(if k % 3 == 0 then Color3.fromRGB(255, 214, 140) else Color3.fromRGB(196, 140, 255))
+			e.Size = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.2),
+				NumberSequenceKeypoint.new(0.5, 0.45),
+				NumberSequenceKeypoint.new(1, 0.2),
+			})
+			e.Color = ColorSequence.new(
+				if k % 3 == 0 then Color3.fromRGB(255, 214, 140) else Color3.fromRGB(196, 140, 255)
+			)
 			e.LightEmission = 1
 			e.LightInfluence = 0
 			e.Brightness = 5
@@ -1380,7 +1429,8 @@ end
 function Blockout.dress(world: Instance)
 	local forest = world:FindFirstChild("EnchantedForest") :: Instance
 	local VIOLET = Color3.fromRGB(176, 110, 255)
-	local FLOWER = { Color3.fromRGB(150, 110, 255), Color3.fromRGB(110, 200, 255), Color3.fromRGB(255, 140, 230) }
+	local FLOWER =
+		{ Color3.fromRGB(150, 110, 255), Color3.fromRGB(110, 200, 255), Color3.fromRGB(255, 140, 230) }
 	local function has(kind: string): boolean
 		return libraryModel(kind) ~= nil
 	end
@@ -1398,7 +1448,12 @@ function Blockout.dress(world: Instance)
 		end
 	end
 	local function at(kind: string, p: Vector3, y: number, scale: number, into: Instance): Model
-		return placeProp(kind, CFrame.new(p.X, y, p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0), scale, into)
+		return placeProp(
+			kind,
+			CFrame.new(p.X, y, p.Z) * CFrame.Angles(0, RNG:NextNumber(0, 6.28), 0),
+			scale,
+			into
+		)
 	end
 	local function replaceFolder(name: string): Folder
 		local old = forest:FindFirstChild(name)
@@ -1763,17 +1818,17 @@ function Blockout.lighting()
 	Terrain.WaterReflectance = 0.5
 	Terrain.WaterTransparency = 0.2
 	Terrain.WaterWaveSize = 0.08
-	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(34, 62, 40))
-	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(30, 56, 44))
+	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(38, 62, 58))
+	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(34, 56, 60))
 	Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(52, 44, 48))
 	Terrain:SetMaterialColor(Enum.Material.Pavement, Color3.fromRGB(70, 70, 84))
 	Terrain:SetMaterialColor(Enum.Material.Sand, Color3.fromRGB(96, 90, 100))
 	Lighting.ClockTime = 21
 	Lighting.GeographicLatitude = 35
 	Lighting.Brightness = 1.8
-	Lighting.ExposureCompensation = 0.9
-	Lighting.Ambient = Color3.fromRGB(100, 104, 140)
-	Lighting.OutdoorAmbient = Color3.fromRGB(140, 146, 190)
+	Lighting.ExposureCompensation = 1.05
+	Lighting.Ambient = Color3.fromRGB(110, 100, 155)
+	Lighting.OutdoorAmbient = Color3.fromRGB(150, 140, 215)
 	Lighting.ColorShift_Top = Color3.fromRGB(120, 130, 200)
 	Lighting.ColorShift_Bottom = Color3.fromRGB(40, 40, 80)
 	Lighting.EnvironmentDiffuseScale = 0.4
@@ -1799,9 +1854,9 @@ function Blockout.lighting()
 	end
 	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
 	if bloom then
-		bloom.Intensity = 0.35
-		bloom.Size = 20
-		bloom.Threshold = 1.2
+		bloom.Intensity = 0.5
+		bloom.Size = 24
+		bloom.Threshold = 0.95
 	end
 	local cc = (
 		Lighting:FindFirstChild("WorldColor") or Instance.new("ColorCorrectionEffect")
@@ -1814,8 +1869,18 @@ function Blockout.lighting()
 	cc.Parent = Lighting
 end
 
--- Pass 8 mood grade, run last: dark teal-green foliage, soft purple vein glow, point lights at a fifth of their strength,
--- blue light inside the lake, sun shafts hidden.
+-- Mood grade, run last: dark teal-green foliage, soft purple vein glow, blue light inside the lake, sun shafts hidden.
+-- Pass 10 (dan: "I WANT glow, subtle, lighting up the biome at night"): point lights at 55% (pass 8 had 20%), full range;
+-- root glow pools and glowing props light the ground around them without bloom.
+local LIT_PROPS =
+	{ CrystalMushroom = true, GlowPod = true, GlowFlowers = true, RuneStone = true, GuardianShrine = true }
+local function topModel(d: Instance): string?
+	local m = d:FindFirstAncestorOfClass("Model")
+	while m and m.Parent and m.Parent:IsA("Model") do
+		m = m.Parent :: Model
+	end
+	return m and m.Name
+end
 local MOOD_FOLIAGE: { [string]: Color3 } = {
 	BroadTree = Color3.new(0.6, 0.8, 0.6),
 	Willow = Color3.new(0.55, 0.75, 0.7),
@@ -1841,7 +1906,10 @@ function Blockout.mood(world: Instance)
 	for i, d in world:GetDescendants() do
 		if d:IsA("SurfaceAppearance") then
 			local kind = moodKind(d)
-			d.EmissiveStrength = if kind and NO_EMISSIVE[kind] then 0 else math.min(d.EmissiveStrength, 1) * 0.8
+			d.EmissiveStrength = if kind and NO_EMISSIVE[kind]
+				then 0
+				elseif d.EmissiveStrength > 0 then 1.2
+				else 0
 			d.EmissiveTint = Color3.fromRGB(170, 100, 255)
 			local tint = kind and MOOD_FOLIAGE[kind]
 			if tint then
@@ -1852,9 +1920,19 @@ function Blockout.mood(world: Instance)
 				d.Color = Color3.fromRGB(60, 130, 255)
 				d.Range = 45
 				d.Brightness = 3
+			elseif d.Parent and d.Parent.Name == "RootGlow" then
+				d.Color = Color3.fromRGB(150, 95, 255)
+				d.Range = math.max(d.Range, 30)
+				d.Brightness = 0.8
+				d.Shadows = false
 			else
-				d.Brightness *= 0.2
-				d.Range *= 0.6
+				d.Brightness *= 0.55
+				local top = topModel(d)
+				if top and LIT_PROPS[top] then
+					d.Range = math.max(d.Range, 22)
+					d.Brightness = math.max(d.Brightness, 1.1)
+					d.Shadows = false
+				end
 			end
 		elseif d:IsA("Beam") then
 			d.Color = ColorSequence.new(Color3.fromRGB(150, 170, 255))
