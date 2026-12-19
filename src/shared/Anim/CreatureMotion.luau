@@ -104,10 +104,65 @@ function CreatureMotion.frog(state: string, t: number): Pose
 	}
 end
 
--- Applies a pose to a rigged model: joints by Motor6D name under the body; body offset via the root's C0-free path.
+-- Star Deer (body space forward -Z; +angle about X swings a foot forward / lifts the nose).
+-- Joints: Root (HRP -> Body, bob/pitch), LegFL/LegFR/LegHL/LegHR. `speed` in studs/s picks walk or bound.
+CreatureMotion.DEER_RUN_SPEED = 12
+local DEER_WALK_PHASE = { LegHL = 0, LegFL = 0.25, LegHR = 0.5, LegFR = 0.75 } -- lateral-sequence walk
+function CreatureMotion.deer(state: string, t: number, speed: number): Pose
+	local j: { [string]: CFrame } = {}
+	local body = CFrame.identity
+	if state == "Dead" then
+		j.Root = CFrame.new(0, -2.6, 0) * CFrame.Angles(0, 0, rad(82))
+		for name in DEER_WALK_PHASE do
+			j[name] = CFrame.Angles(rad(if name:sub(4, 4) == "F" then 25 else -25), 0, 0)
+		end
+		return { joints = j, body = body, travel = 0 }
+	end
+	if state == "Windup" then
+		-- lowers the antlers and digs in, trembling: the telegraph before the charge
+		local k = sin(t * TAU * 9) * 1.5
+		j.Root = CFrame.new(0, -0.35, 0.2) * CFrame.Angles(rad(-16 + k), 0, 0)
+		j.LegFL, j.LegFR = CFrame.Angles(rad(22), 0, 0), CFrame.Angles(rad(18), 0, 0)
+		j.LegHL, j.LegHR = CFrame.Angles(rad(-18), 0, 0), CFrame.Angles(rad(-22), 0, 0)
+		return { joints = j, body = body, travel = 0 }
+	end
+	if speed < 0.6 then -- idle: breathing, weight shifts
+		local b = sin(t * 1.6)
+		j.Root = CFrame.new(0, 0.04 * b, 0) * CFrame.Angles(rad(1.2 * b), 0, 0)
+		for name in DEER_WALK_PHASE do
+			j[name] = CFrame.identity
+		end
+		return { joints = j, body = body, travel = 0 }
+	end
+	if speed < CreatureMotion.DEER_RUN_SPEED then
+		local f = speed / 5.5 -- strides per second
+		for name, ph in DEER_WALK_PHASE do
+			local a = (t * f + ph) % 1
+			j[name] = CFrame.Angles(rad(24 * sin(a * TAU)), 0, 0)
+		end
+		local bob = sin(t * f * TAU * 2)
+		j.Root = CFrame.new(0, 0.08 * bob, 0) * CFrame.Angles(rad(1.5 * bob), 0, 0)
+	else
+		-- bound: front pair and hind pair reach together, the body rocks and lifts each stride
+		local f = speed / 11
+		local a = (t * f) % 1
+		local front = sin(a * TAU)
+		local hind = sin((a + 0.45) * TAU)
+		j.LegFL = CFrame.Angles(rad(40 * front + 4), 0, 0)
+		j.LegFR = CFrame.Angles(rad(40 * sin((a + 0.06) * TAU) + 4), 0, 0)
+		j.LegHL = CFrame.Angles(rad(42 * hind - 6), 0, 0)
+		j.LegHR = CFrame.Angles(rad(42 * sin((a + 0.51) * TAU) - 6), 0, 0)
+		j.Root = CFrame.new(0, 0.6 * math.max(0, sin(a * TAU + 0.6)), 0)
+			* CFrame.Angles(rad(7 * cos(a * TAU)), 0, 0)
+	end
+	return { joints = j, body = body, travel = 1 }
+end
+
+-- Applies a pose: joints by Motor6D name under the body (or the HumanoidRootPart, for the Root joint).
 function CreatureMotion.apply(body: BasePart, pose: Pose)
+	local root = body.Parent and body.Parent:FindFirstChild("HumanoidRootPart")
 	for name, cf in pose.joints do
-		local m = body:FindFirstChild(name)
+		local m = body:FindFirstChild(name) or (root and root:FindFirstChild(name))
 		if m and m:IsA("Motor6D") then
 			m.Transform = cf
 		end
