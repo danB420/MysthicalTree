@@ -1697,64 +1697,114 @@ end
 
 function Blockout.lighting()
 	local Lighting = game:GetService("Lighting")
-	-- Lighter dusk (EnchantedForestReference1, pass 7): low warm sun, violet sky and haze, strong bloom so neon and runes glow
+	-- Moonlit night (OldProjectMoodReference1-4, pass 8): dark greens and indigo, a glowing blue lake,
+	-- soft purple glow. Bloom stays low so nothing blinds; glow reads as small points, not haze.
 	Terrain.Decoration = true
-	Terrain.GrassLength = 0.55
-	Terrain.WaterColor = Color3.fromRGB(64, 52, 160)
-	Terrain.WaterReflectance = 1
-	Terrain.WaterTransparency = 0.35
+	Terrain.GrassLength = 0.9
+	Terrain.WaterColor = Color3.fromRGB(30, 100, 255)
+	Terrain.WaterReflectance = 0.5
+	Terrain.WaterTransparency = 0.2
 	Terrain.WaterWaveSize = 0.08
-	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(58, 104, 72))
-	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(50, 92, 82))
-	Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(104, 84, 92))
-	Terrain:SetMaterialColor(Enum.Material.Pavement, Color3.fromRGB(128, 116, 144))
-	Terrain:SetMaterialColor(Enum.Material.Sand, Color3.fromRGB(176, 158, 150))
-	Lighting.ClockTime = 17.7
+	Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(34, 62, 40))
+	Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(30, 56, 44))
+	Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(52, 44, 48))
+	Terrain:SetMaterialColor(Enum.Material.Pavement, Color3.fromRGB(70, 70, 84))
+	Terrain:SetMaterialColor(Enum.Material.Sand, Color3.fromRGB(96, 90, 100))
+	Lighting.ClockTime = 21
 	Lighting.GeographicLatitude = 35
-	Lighting.Brightness = 2.3
-	Lighting.ExposureCompensation = 0.3
-	Lighting.Ambient = Color3.fromRGB(104, 86, 150)
-	Lighting.OutdoorAmbient = Color3.fromRGB(150, 126, 200)
-	Lighting.ColorShift_Top = Color3.fromRGB(255, 190, 150)
-	Lighting.ColorShift_Bottom = Color3.fromRGB(110, 80, 170)
-	Lighting.EnvironmentDiffuseScale = 0.6
-	Lighting.EnvironmentSpecularScale = 0.4
+	Lighting.Brightness = 1.8
+	Lighting.ExposureCompensation = 0.9
+	Lighting.Ambient = Color3.fromRGB(100, 104, 140)
+	Lighting.OutdoorAmbient = Color3.fromRGB(140, 146, 190)
+	Lighting.ColorShift_Top = Color3.fromRGB(120, 130, 200)
+	Lighting.ColorShift_Bottom = Color3.fromRGB(40, 40, 80)
+	Lighting.EnvironmentDiffuseScale = 0.4
+	Lighting.EnvironmentSpecularScale = 0.3
 	Lighting.ShadowSoftness = 0.4
 	local atm = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
-	atm.Density = 0.3
-	atm.Offset = 0.15
-	atm.Haze = 1.8
-	atm.Glare = 1.6
-	atm.Color = Color3.fromRGB(232, 168, 226)
-	atm.Decay = Color3.fromRGB(176, 110, 196)
+	atm.Density = 0.26
+	atm.Offset = 0
+	atm.Haze = 0.3
+	atm.Glare = 0
+	atm.Color = Color3.fromRGB(30, 36, 80)
+	atm.Decay = Color3.fromRGB(20, 24, 60)
 	atm.Parent = Lighting
 	local sky = Lighting:FindFirstChildOfClass("Sky")
 	if sky then
 		sky.StarCount = 5000
 		sky.CelestialBodiesShown = true
-		sky.SunAngularSize = 18
-		sky.MoonAngularSize = 14
+		sky.MoonAngularSize = 11
 	end
 	local rays = Lighting:FindFirstChildOfClass("SunRaysEffect")
 	if rays then
-		rays.Intensity = 0.2
-		rays.Spread = 0.8
+		rays.Intensity = 0
 	end
 	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
 	if bloom then
-		bloom.Intensity = 1.6
-		bloom.Size = 40
-		bloom.Threshold = 0.85
+		bloom.Intensity = 0.35
+		bloom.Size = 20
+		bloom.Threshold = 1.2
 	end
 	local cc = (
 		Lighting:FindFirstChild("WorldColor") or Instance.new("ColorCorrectionEffect")
 	) :: ColorCorrectionEffect
 	cc.Name = "WorldColor"
-	cc.Saturation = 0.25
-	cc.Contrast = 0.1
-	cc.Brightness = 0.02
-	cc.TintColor = Color3.fromRGB(238, 226, 255)
+	cc.Saturation = 0.05
+	cc.Contrast = 0.08
+	cc.Brightness = 0
+	cc.TintColor = Color3.fromRGB(220, 228, 255)
 	cc.Parent = Lighting
+end
+
+-- Pass 8 mood grade, run last: dark teal-green foliage, soft purple vein glow, point lights at a fifth of their strength,
+-- blue light inside the lake, sun shafts hidden.
+local MOOD_FOLIAGE: { [string]: Color3 } = {
+	BroadTree = Color3.new(0.6, 0.8, 0.6),
+	Willow = Color3.new(0.55, 0.75, 0.7),
+	Moonweaver = Color3.new(0.45, 0.9, 0.5),
+	Starbloom = Color3.new(0.5, 0.9, 0.55),
+	Shadewarden = Color3.new(0.55, 0.85, 0.6),
+	Rootspire = Color3.new(0.55, 0.85, 0.6),
+}
+-- their glow masks also catch the violet leaves, so only the trunk-vein trees keep emissive
+local NO_EMISSIVE = { Moonweaver = true, Starbloom = true, Shadewarden = true, Rootspire = true }
+local function moodKind(d: Instance): string?
+	local a = d.Parent
+	while a and not a:IsA("Folder") do
+		if a:IsA("Model") and (MOOD_FOLIAGE[a.Name] or NO_EMISSIVE[a.Name]) then
+			return a.Name
+		end
+		a = a.Parent
+	end
+	return nil
+end
+function Blockout.mood(world: Instance)
+	for i, d in world:GetDescendants() do
+		if d:IsA("SurfaceAppearance") then
+			local kind = moodKind(d)
+			d.EmissiveStrength = if kind and NO_EMISSIVE[kind] then 0 else math.min(d.EmissiveStrength, 1) * 0.8
+			d.EmissiveTint = Color3.fromRGB(170, 100, 255)
+			local tint = kind and MOOD_FOLIAGE[kind]
+			if tint then
+				d.Color = tint
+			end
+		elseif d:IsA("PointLight") then
+			if d.Parent and d.Parent.Name == "LakeGlow" then
+				d.Color = Color3.fromRGB(60, 130, 255)
+				d.Range = 45
+				d.Brightness = 3
+			else
+				d.Brightness *= 0.2
+				d.Range *= 0.6
+			end
+		elseif d:IsA("Beam") then
+			d.Color = ColorSequence.new(Color3.fromRGB(150, 170, 255))
+			d.Transparency = NumberSequence.new(1) -- no sun shafts at night
+		end
+		if i % 5000 == 0 then
+			task.wait()
+		end
+	end
 end
 
 function Blockout.build()
@@ -1767,6 +1817,7 @@ function Blockout.build()
 	Blockout.glow(world)
 	Blockout.dress(world)
 	Blockout.mapSchema(world)
+	Blockout.mood(world)
 	return world
 end
 
