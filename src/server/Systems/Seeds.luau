@@ -333,11 +333,11 @@ local function openSeed(player: Player, data: any, index: number)
 	event(player, { t = "crackstart", slot = index, needed = needed })
 end
 
-local function crack(player: Player, data: any, index: number)
+local function crack(player: Player, data: any, index: number): boolean
 	local c = cracking[player]
 	local now = os.clock()
 	if not c or c.slot ~= index or now - c.last < SeedConfig.CrackMinIntervalSeconds then
-		return
+		return false
 	end
 	c.last = now
 	c.count += 1
@@ -345,7 +345,9 @@ local function crack(player: Player, data: any, index: number)
 	if c.count >= c.needed then
 		cracking[player] = nil
 		finish(player, data, index)
+		return true
 	end
+	return false
 end
 
 local function onHomeAction(player: Player, action: string, arg: any)
@@ -362,8 +364,9 @@ local function onHomeAction(player: Player, action: string, arg: any)
 	elseif action == "open" and type(arg) == "number" then
 		openSeed(player, data, math.floor(arg))
 	elseif action == "crack" and type(arg) == "number" then
-		crack(player, data, math.floor(arg))
-		return -- no snapshot per press
+		if not crack(player, data, math.floor(arg)) then
+			return -- no snapshot per press, only when the creature hatches
+		end
 	elseif action == "release" and type(arg) == "string" then
 		data.creatures[arg] = nil -- deliberate release is the only way to lose a creature (GDD §7)
 	end
@@ -509,6 +512,7 @@ local function buildStrands(center: Vector3)
 		local m = Instance.new("Model")
 		m.Name = `Strand{i}`
 		m:SetAttribute("Slot", i)
+		m.ModelStreamingMode = Enum.ModelStreamingMode.Persistent -- clients animate these every frame
 		local anchor = Instance.new("Part")
 		anchor.Name = "Anchor"
 		anchor.Anchored = true

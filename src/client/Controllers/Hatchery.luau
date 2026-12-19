@@ -294,7 +294,12 @@ local function interact(pos: Vector3): (string?, (() -> ())?, number?, string?)
 			Net.fire("HomeAction", "open", i)
 		end, bestD, "E"
 	end
-	return `Soul Seed hatching ({Menus.fmtTime(tonumber(slot.left) or 0)})`, nil, bestD, "F"
+	return `Soul Seed hatching ({Menus.fmtTime(
+		math.max(0, (tonumber(slot.left) or 0) - (os.clock() - (State.current._at or os.clock())))
+	)})`,
+		nil,
+		bestD,
+		"F"
 end
 
 -- Crack mode ------------------------------------------------------------------------------------------------
@@ -750,9 +755,9 @@ end
 local function bindStrands(folder: Instance)
 	for _, m in folder:GetChildren() do
 		local idx = m:GetAttribute("Slot")
-		if m:IsA("Model") and type(idx) == "number" and m.PrimaryPart then
-			local tip = m:WaitForChild("Tip", 5)
-			if tip and tip:IsA("BasePart") then
+		if m:IsA("Model") and type(idx) == "number" then
+			local tip = m:FindFirstChild("Tip")
+			if tip and tip:IsA("BasePart") and m.PrimaryPart then
 				strands[idx] = {
 					index = idx,
 					model = m,
@@ -776,6 +781,7 @@ function Hatchery.start()
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
 	gui.DisplayOrder = 20
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = player:WaitForChild("PlayerGui")
 
 	prompt = Instance.new("TextLabel")
@@ -832,13 +838,26 @@ function Hatchery.start()
 		render(dt)
 	end)
 
+	-- (re)bind whenever the strand folder appears or is rebuilt by the server
 	task.spawn(function()
-		local world = workspace:WaitForChild("World", 60)
-		local hub = world and world:WaitForChild("HomeTreeHub", 60)
-		local folder = hub and hub:WaitForChild("SoulStrands", 60)
-		if folder then
-			task.wait(1)
-			bindStrands(folder)
+		local bound: Instance? = nil
+		while true do
+			local world = workspace:FindFirstChild("World")
+			local hub = world and world:FindFirstChild("HomeTreeHub")
+			local folder = hub and hub:FindFirstChild("SoulStrands")
+			local count = 0
+			for _ in strands do
+				count += 1
+			end
+			if folder and (folder ~= bound or count < SeedConfig.HatcherySlots) then
+				for _, st in strands do
+					clearOrb(st)
+				end
+				table.clear(strands)
+				bindStrands(folder) -- with streaming, parts can arrive late: retried until all are bound
+				bound = folder
+			end
+			task.wait(2)
 		end
 	end)
 end
