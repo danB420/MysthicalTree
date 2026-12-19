@@ -37,7 +37,7 @@ local function bar(parent: Instance, size: UDim2, fillColor: Color3): (Frame, Fr
 end
 
 local function buildPlayerHud(gui: ScreenGui)
-	local back, fill = bar(gui, UDim2.new(0, 320, 0, 18), Color3.fromRGB(120, 220, 140))
+	local back, fill = bar(gui, UDim2.fromOffset(320, 18), Color3.fromRGB(120, 220, 140))
 	back.AnchorPoint = Vector2.new(0.5, 1)
 	back.Position = UDim2.new(0.5, 0, 1, -64)
 	local label = Instance.new("TextLabel")
