@@ -843,10 +843,11 @@ function Menus.start()
 			toggle("inventory")
 		elseif verb == "Stats" then
 			toggle("stats")
-		elseif verb == "Interact" and hintAction and openPanel == nil and hintKey == "F" then
-			hintAction()
-		elseif verb == "Signature" and hintAction and openPanel == nil and hintKey == "E" then
-			hintAction()
+		elseif (verb == "Interact" or verb == "Signature") and hintAction and openPanel == nil then
+			-- F for stations/seeds, E for hatching: each hint names its own key
+			if hintKey == (if verb == "Interact" then "F" else "E") then
+				hintAction()
+			end
 		end
 	end)
 	Net.listen("SeedEvent", onSeedEvent)
