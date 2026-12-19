@@ -22,6 +22,7 @@ export type Body = {
 	align: AlignPosition?,
 	orient: AlignOrientation?,
 	lastMoveTo: number,
+	speedMult: number, -- slows from player abilities
 }
 
 local HOP_AIR_START, HOP_AIR_END = 0.22, 0.78 -- matches CreatureMotion.frog
@@ -49,6 +50,7 @@ function Mover.new(model: Model, root: BasePart, kind: Locomotion): Body
 		align = nil,
 		orient = nil,
 		lastMoveTo = 0,
+		speedMult = 1,
 	}
 	if kind == "Fly" then
 		local att = Instance.new("Attachment")
@@ -93,6 +95,7 @@ function Mover.face(b: Body, point: Vector3)
 end
 
 function Mover.moveTo(b: Body, pos: Vector3, speed: number)
+	speed *= b.speedMult
 	b.dest = pos
 	b.speed = speed
 	b.lastMoveTo = os.clock()

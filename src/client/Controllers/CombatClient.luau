@@ -6,6 +6,7 @@ local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage.Shared
 local Net = require(Shared.Net.Net)
@@ -14,7 +15,6 @@ local Input = require(script.Parent.Input)
 
 local player = Players.LocalPlayer :: Player
 local SWING_COLOR = Color3.fromRGB(190, 150, 255)
-local lastSwing = -math.huge
 
 local CombatClient = {}
 
@@ -31,7 +31,7 @@ local function swingFx(char: Model, combo: number)
 		return
 	end
 	local weapon = WeaponDefs.w_sword_starter
-	local len = weapon.range
+	local len = weapon.basic.range
 	local pivot = Instance.new("Part")
 	pivot.Anchored = true
 	pivot.CanCollide = false
@@ -42,7 +42,7 @@ local function swingFx(char: Model, combo: number)
 	pivot.Transparency = 0.35
 	pivot.CastShadow = false
 	pivot.Size = Vector3.new(0.15, if combo == 3 then 0.5 else 0.25, len)
-	local half = math.rad(weapon.arcDegrees / 2)
+	local half = math.rad((weapon.arcDegrees or 110) / 2)
 	local dir = if combo % 2 == 0 then -1 else 1
 	local base = root.CFrame * CFrame.new(0, 0.4, 0)
 	local function at(angle: number): CFrame
@@ -284,56 +284,265 @@ local function onTelegraph(target: Instance, ev: any)
 	end
 end
 
-local function tryAttack()
+-- Ability input ----------------------------------------------------------------------------------------
+
+local pressedAt: { [string]: number } = {}
+local cooldownUntil: { [string]: number } = {}
+CombatClient.Cooldown = {} :: { [string]: { untilT: number, duration: number } }
+
+local function equippedWeapon(): any
 	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hum or hum.Health <= 0 then
-		return
-	end
-	local weapon = WeaponDefs.w_sword_starter
-	local now = os.clock()
-	if now - lastSwing < weapon.swingCooldown then
-		return
-	end
-	lastSwing = now
-	local cam = workspace.CurrentCamera
-	local look = cam.CFrame.LookVector
-	local aim = Vector3.new(look.X, 0, look.Z)
-	if aim.Magnitude < 0.1 then
-		local root = rootOf(char)
-		aim = if root then root.CFrame.LookVector else Vector3.zAxis
-	end
-	Net.fire("RequestAttack", aim.Unit)
+	local id = char and char:GetAttribute("WeaponId")
+	return WeaponDefs[id :: any] or WeaponDefs.w_sword_starter
 end
 
-function CombatClient.start()
-	Input.AttackPressed:Connect(tryAttack)
-	Net.listen("CombatEvent", function(ev: any)
-		if typeof(ev) ~= "table" or typeof(ev.target) ~= "Instance" then
+-- Point under the mouse (or screen centre on touch/gamepad), ignoring characters and effects.
+local function aimPoint(): Vector3?
+	local cam = workspace.CurrentCamera
+	local pos = if UserInputService.MouseEnabled
+		then UserInputService:GetMouseLocation()
+		else cam.ViewportSize / 2
+	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore: { Instance } = {}
+	if player.Character then
+		table.insert(ignore, player.Character)
+	end
+	local wisps = workspace:FindFirstChild("SpiritWisps")
+	if wisps then
+		table.insert(ignore, wisps)
+	end
+	params.FilterDescendantsInstances = ignore
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
+	return if hit then hit.Position else ray.Origin + ray.Direction * 120
+end
+
+local function aimDir(): Vector3?
+	local root = rootOf(player.Character)
+	if not root then
+		return nil
+	end
+	local point = aimPoint()
+	local dir = if point
+		then Vector3.new(point.X - root.Position.X, 0, point.Z - root.Position.Z)
+		else Vector3.zero
+	if dir.Magnitude < 1 then
+		local look = workspace.CurrentCamera.CFrame.LookVector
+		dir = Vector3.new(look.X, 0, look.Z)
+	end
+	if dir.Magnitude < 0.1 then
+		dir = root.CFrame.LookVector
+	end
+	return dir.Unit
+end
+
+local function alive(): boolean
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0
+end
+
+local function use(slot: string, extra: any)
+	local dir = aimDir()
+	if dir and alive() then
+		Net.fire("UseAbility", slot, dir, extra)
+	end
+end
+
+-- Hold-to-charge kinds fire on release; the rest fire on press.
+local HOLD_KINDS = { Combo = true, Arrow = true }
+
+local function onPressed(verb: string)
+	local w = equippedWeapon()
+	local now = os.clock()
+	if verb == "Attack" then
+		pressedAt.Attack = now
+		if not HOLD_KINDS[w.basic.kind] then
+			use("basic", nil)
+		end
+	elseif verb == "Defense" then
+		if now < (cooldownUntil.defense or 0) then
 			return
 		end
-		local target: Instance = ev.target
-		if ev.t == "swing" and target:IsA("Model") then
+		pressedAt.Defense = now
+		use("defense", nil)
+	elseif verb == "Signature" then
+		if now < (cooldownUntil.signature or 0) then
+			return
+		end
+		use("signature", if w.signature.kind == "Burst" then aimPoint() else nil)
+	end
+end
+
+local function onReleased(verb: string)
+	local w = equippedWeapon()
+	if verb == "Attack" and pressedAt.Attack and HOLD_KINDS[w.basic.kind] then
+		use("basic", math.min(os.clock() - pressedAt.Attack, 9))
+		pressedAt.Attack = nil
+	elseif verb == "Defense" and w.defense.kind == "Block" then
+		use("release", nil)
+	end
+end
+
+-- Effects ------------------------------------------------------------------------------------------------
+
+local function streak(from: Vector3, to: Vector3, color: Color3, width: number, life: number)
+	local len = (to - from).Magnitude
+	if len < 0.3 then
+		return
+	end
+	local p = flatPart(color, 0.2)
+	p.Material = Enum.Material.Neon
+	p.Size = Vector3.new(width, width, len)
+	p.CFrame = CFrame.lookAt(from, to) * CFrame.new(0, 0, -len / 2)
+	TweenService:Create(p, TweenInfo.new(life), { Transparency = 1 }):Play()
+	Debris:AddItem(p, life + 0.05)
+end
+
+local function missile(
+	from: Vector3,
+	to: Vector3,
+	duration: number,
+	color: Color3,
+	size: Vector3,
+	shape: Enum.PartType?
+)
+	local p = flatPart(color, 0.05, shape)
+	p.Material = Enum.Material.Neon
+	p.Size = size
+	p.CFrame = CFrame.lookAt(from, to)
+	TweenService:Create(p, TweenInfo.new(math.max(duration, 0.03), Enum.EasingStyle.Linear), {
+		CFrame = CFrame.lookAt(to, to + (to - from)),
+	}):Play()
+	Debris:AddItem(p, duration + 0.05)
+end
+
+local function bubble(model: Instance, color: Color3, seconds: number, size: number)
+	local root = rootOf(model)
+	if not root then
+		return
+	end
+	local b = flatPart(color, 0.75, Enum.PartType.Ball)
+	b.Material = Enum.Material.ForceField
+	b.Size = Vector3.one * size
+	b.CFrame = root.CFrame
+	local w = Instance.new("WeldConstraint")
+	w.Part0 = root
+	w.Part1 = b
+	b.Anchored = false
+	b.Massless = true
+	w.Parent = b
+	Debris:AddItem(b, seconds)
+end
+
+local markHighlight: Highlight? = nil
+local function showMark(model: Instance)
+	if markHighlight then
+		markHighlight:Destroy()
+	end
+	local h = Instance.new("Highlight")
+	h.FillTransparency = 1
+	h.OutlineColor = Color3.fromRGB(120, 255, 170)
+	h.OutlineTransparency = 0
+	h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	h.Parent = model
+	markHighlight = h
+end
+
+local MAGE = Color3.fromRGB(170, 120, 255)
+local ARROW = Color3.fromRGB(240, 230, 200)
+local NECRO = Color3.fromRGB(120, 255, 170)
+
+function CombatClient.start()
+	Input.Pressed:Connect(onPressed)
+	Input.Released:Connect(onReleased)
+	Net.listen("CombatEvent", function(ev: any)
+		if typeof(ev) ~= "table" then
+			return
+		end
+		local target: Instance? = if typeof(ev.target) == "Instance" then ev.target else nil
+		local from: Vector3? = if typeof(ev.from) == "Vector3" then ev.from else nil
+		local to: Vector3? = if typeof(ev.to) == "Vector3" then ev.to else nil
+		local t = ev.t
+		if t == "cooldown" then
+			local d = tonumber(ev.duration) or 0
+			cooldownUntil[ev.slot] = os.clock() + d
+			CombatClient.Cooldown[ev.slot] = { untilT = os.clock() + d, duration = d }
+			return
+		elseif t == "bolt" and from and to then
+			missile(
+				from,
+				to,
+				tonumber(ev.duration) or 0.2,
+				MAGE,
+				Vector3.new(0.7, 0.7, 0.7),
+				Enum.PartType.Ball
+			)
+			return
+		elseif t == "arrow" and from and to then
+			missile(from, to, tonumber(ev.duration) or 0.2, ARROW, Vector3.new(0.15, 0.15, 2.2))
+			return
+		elseif t == "markbolt" and from and to then
+			streak(from, to, NECRO, 0.2, 0.25)
+			return
+		elseif t == "pierce" and from and to then
+			streak(from, to, ARROW, 0.35, 0.4)
+			return
+		elseif t == "wispzap" and from and to then
+			streak(from, to, NECRO, 0.15, 0.15)
+			return
+		elseif t == "blink" and from and to then
+			streak(from, to, MAGE, 0.6, 0.3)
+			return
+		elseif t == "burst" and typeof(ev.pos) == "Vector3" then
+			local r, d = tonumber(ev.radius) or 8, tonumber(ev.duration) or 0.9
+			ringMarker(ev.pos, r, d)
+			task.delay(d, impactFx, ev.pos, r)
+			return
+		end
+		if not target then
+			return
+		end
+		if t == "swing" and target:IsA("Model") then
 			swingFx(target, tonumber(ev.combo) or 1)
-		elseif ev.t == "hit" then
+		elseif t == "hit" then
 			local mine = target == player.Character
+			local amount = tonumber(ev.amount) or 0
+			if amount <= 0 then
+				floatText(target, "Blocked", Color3.fromRGB(200, 220, 255), 0.6)
+				return
+			end
 			flash(target, if mine then Color3.fromRGB(255, 60, 60) else Color3.fromRGB(255, 255, 255), 0.12)
-			damageNumber(target, tonumber(ev.amount) or 0, ev.combo == 3, mine)
-		elseif ev.t == "telegraph" then
+			damageNumber(target, amount, ev.big == true or ev.combo == 3, mine)
+		elseif t == "telegraph" then
 			onTelegraph(target, ev)
-		elseif ev.t == "impact" and typeof(ev.pos) == "Vector3" then
+		elseif t == "impact" and typeof(ev.pos) == "Vector3" then
 			impactFx(ev.pos, tonumber(ev.radius) or 6)
-		elseif ev.t == "beam" and typeof(ev.from) == "Vector3" and typeof(ev.to) == "Vector3" then
-			beamFx(ev.from, ev.to)
-		elseif ev.t == "projectile" and typeof(ev.from) == "Vector3" and typeof(ev.to) == "Vector3" then
-			projectileFx(ev.from, ev.to, tonumber(ev.duration) or 0.5, tonumber(ev.radius) or 4)
-		elseif ev.t == "status" or ev.t == "interrupt" then
-			local info = STATUS_TEXT[if ev.t == "interrupt" then "Interrupt" else tostring(ev.kind)]
+		elseif t == "beam" and from and to then
+			beamFx(from, to)
+		elseif t == "projectile" and from and to then
+			projectileFx(from, to, tonumber(ev.duration) or 0.5, tonumber(ev.radius) or 4)
+		elseif t == "status" or t == "interrupt" then
+			local info = STATUS_TEXT[if t == "interrupt" then "Interrupt" else tostring(ev.kind)]
 			if info then
 				flash(target, info.color, 0.25)
 				floatText(target, info.text, info.color, tonumber(ev.duration) or 0.8)
 			end
-		elseif ev.t == "death" then
+		elseif t == "mark" then
+			showMark(target)
+		elseif t == "ward" then
+			bubble(target, NECRO, tonumber(ev.duration) or 8, 7)
+		elseif t == "rally" then
+			flash(target, NECRO, tonumber(ev.duration) or 6)
+			floatText(target, "Rally!", NECRO, 1)
+		elseif t == "roll" then
+			flash(target, ARROW, 0.35)
+		elseif t == "parry" then
+			floatText(target, "Perfect block!", Color3.fromRGB(255, 240, 160), 0.9)
+		elseif t == "levelup" then
+			floatText(target, `Level {ev.level}!`, Color3.fromRGB(255, 220, 120), 2)
+		elseif t == "death" then
 			fadeOut(target)
 		end
 	end)

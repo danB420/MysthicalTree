@@ -48,12 +48,13 @@ local function refreshMovement(player: Player)
 		return
 	end
 	local s = stateOf(player)
+	local baseWalk = (char:GetAttribute("BaseWalk") :: number?) or BASE_WALK
 	if s.stun then
 		hum.WalkSpeed = 0
 		hum.JumpHeight = 0
 	else
 		local slow = if s.slow then s.slow.magnitude else 0
-		hum.WalkSpeed = BASE_WALK * (1 - slow)
+		hum.WalkSpeed = baseWalk * (1 - slow)
 		hum.JumpHeight = BASE_JUMP
 	end
 	char:SetAttribute("Stunned", s.stun ~= nil)

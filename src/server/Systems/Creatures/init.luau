@@ -37,6 +37,7 @@ local REACTION_MIN, REACTION_MAX = 0.3, 1
 local HOVER_HEIGHT = 13 -- flyers circle this high above their target
 local FLUSH_LIMIT = 3 -- a flyer flushed this many times in FLUSH_WINDOW by one player turns on them
 local FLUSH_WINDOW = 60
+local THREAT_SWITCH = 1.3 -- a new attacker needs 30% more threat to pull the creature
 
 export type State = "Idle" | "Wander" | "Chase" | "Windup" | "Strike" | "Recover" | "Flee" | "Return" | "Dead"
 
@@ -68,6 +69,8 @@ export type Agent = {
 	flushCount: number,
 	flushStart: number,
 	radius: number,
+	threat: { [Player]: number },
+	slowUntil: number,
 }
 
 local Creatures = {}
@@ -284,6 +287,8 @@ local function spawnAgent(def: SpeciesDef, home: Vector3)
 		flushCount = 0,
 		flushStart = 0,
 		radius = math.max(2, def.heightStuds * 0.3),
+		threat = {},
+		slowUntil = 0,
 	}
 	agents[a.id] = a
 	setState(a, "Idle")
@@ -644,6 +649,10 @@ local function think(a: Agent, now: number)
 	local def = a.species
 	local pos = a.root.Position
 	local state = a.state
+	if a.slowUntil > 0 and now >= a.slowUntil then
+		a.slowUntil = 0
+		a.body.speedMult = 1
+	end
 	if state == "Idle" or state == "Wander" then
 		heal(a, IDLE_REGEN_PER_SECOND * TICK)
 		if state == "Wander" and Mover.arrived(a.body, 2) then
@@ -732,6 +741,7 @@ local function think(a: Agent, now: number)
 	elseif state == "Return" then
 		heal(a, RETURN_HEAL_PER_SECOND * TICK)
 		if Mover.arrived(a.body, if def.locomotion == "Fly" then 2 else 6) then
+			table.clear(a.threat)
 			a.alerted = false
 			a.fled = false
 			setState(a, "Idle")
@@ -784,17 +794,74 @@ function Creatures.applyDamage(a: Agent, amount: number, attacker: Player?): num
 		Net.fireAll("CombatEvent", { t = "interrupt", target = a.model })
 	end
 	if attacker then
+		a.threat[attacker] = (a.threat[attacker] or 0) + applied
 		if
 			a.state == "Idle"
 			or a.state == "Wander"
 			or (a.state == "Flee" and a.species.aggression == "Passive")
 		then
 			engage(a, attacker, false)
-		elseif a.state == "Chase" and a.target ~= attacker and not rootOf(a.target) then
-			a.target = attacker
+		elseif a.state == "Chase" and a.target ~= attacker then
+			-- switch to whoever is hurting it most (or anyone, if the old target is gone)
+			local cur = if a.target then a.threat[a.target] or 0 else 0
+			if not rootOf(a.target) or a.threat[attacker] > cur * THREAT_SWITCH then
+				a.target = attacker
+			end
 		end
 	end
 	return applied
+end
+
+function Creatures.fromModel(model: Instance?): Agent?
+	local id = model and model:GetAttribute("AgentId")
+	return if type(id) == "number" then agents[id] else nil
+end
+
+-- Crowd control from player abilities. A stun can't be renewed while one is active (no chains).
+function Creatures.applyStatus(a: Agent, kind: string, duration: number, magnitude: number, dir: Vector3?)
+	if a.state == "Dead" or a.state == "Return" then
+		return
+	end
+	local now = os.clock()
+	if kind == "Stun" then
+		if a.state == "Recover" and a.phaseEnd > now then
+			return
+		end
+		a.model:SetAttribute("Telegraph", false)
+		Mover.stop(a.body)
+		a.phaseEnd = now + duration
+		setState(a, "Recover")
+		Net.fireAll("CombatEvent", { t = "interrupt", target = a.model })
+	elseif kind == "Slow" then
+		a.slowUntil = now + duration
+		a.body.speedMult = 1 - math.clamp(magnitude, 0, 0.7)
+		Net.fireAll("CombatEvent", { t = "status", target = a.model, kind = "Slow", duration = duration })
+	elseif kind == "Knockback" and dir and a.body.hum then
+		local flatDir = flat(dir)
+		if flatDir.Magnitude > 1e-3 then
+			a.root.AssemblyLinearVelocity = flatDir.Unit * magnitude + Vector3.new(0, 14, 0)
+		end
+	end
+end
+
+-- Living agents near a line from origin along dir (projectiles, beams), nearest first.
+function Creatures.alongRay(
+	origin: Vector3,
+	dir: Vector3,
+	range: number,
+	width: number
+): { { a: Agent, d: number } }
+	local out = {}
+	local tip = origin + dir.Unit * range
+	for _, a in agents do
+		if a.state ~= "Dead" and segDist(a.root.Position, origin, tip) <= width + a.radius then
+			table.insert(out, { a = a, d = (a.root.Position - origin).Magnitude })
+		end
+	end
+	table.sort(out, function(x, y)
+		return x.d < y.d
+	end)
+	return out
 end
 
 -- Living agents whose edge is within radius of pos.

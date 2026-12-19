@@ -10,6 +10,7 @@ local Shared = ReplicatedStorage.Shared
 local PlayerConfig = require(Shared.Config.Player)
 local CombatConfig = require(Shared.Config.Combat)
 local Net = require(Shared.Net.Net)
+local Stats = require(Shared.Logic.Stats)
 local PlayerData = require(script.Parent.PlayerData)
 local Weapons = require(script.Parent.Weapons)
 
@@ -39,16 +40,46 @@ function Character.getAlive(player: Player): (Model?, Humanoid?, BasePart?)
 	return char, hum, root
 end
 
+-- Incoming-damage modifiers (block, dodge i-frames, shields, Defense). Each returns the new amount.
+export type DamageHook = (player: Player, amount: number, source: Instance?) -> number
+local hooks: { DamageHook } = {}
+function Character.addDamageHook(fn: DamageHook)
+	table.insert(hooks, fn)
+end
+
 -- Server-only damage entry point for anything that hurts a player.
 function Character.damage(player: Player, raw: number, source: Instance?)
 	local char, hum = Character.getAlive(player)
 	if not char or not hum then
 		return
 	end
+	for _, fn in hooks do
+		raw = fn(player, raw, source)
+		if raw <= 0 then
+			Net.fireAll("CombatEvent", { t = "hit", target = char, amount = 0, source = source })
+			return
+		end
+	end
 	local amount = math.max(1, math.floor(raw + 0.5))
 	hum.Health = math.max(0, hum.Health - amount)
 	Character.markCombat(player)
 	Net.fireAll("CombatEvent", { t = "hit", target = char, amount = amount, source = source })
+end
+
+-- Max HP and base move speed from the player's allocated stats.
+function Character.applyStats(player: Player)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local data = PlayerData.get(player)
+	if not char or not hum or not data then
+		return
+	end
+	local d = Stats.derive(data.player.stats, CombatConfig.PlayerBaseHP)
+	local ratio = if hum.MaxHealth > 0 then hum.Health / hum.MaxHealth else 1
+	hum.MaxHealth = d.maxHp
+	hum.Health = math.min(d.maxHp, d.maxHp * ratio)
+	char:SetAttribute("BaseWalk", 16 * d.speedMult)
+	hum.WalkSpeed = 16 * d.speedMult
 end
 
 local function spawnCharacter(player: Player)
@@ -65,7 +96,7 @@ end
 
 local function onCharacterAdded(player: Player, char: Model)
 	local hum = char:WaitForChild("Humanoid") :: Humanoid
-	hum.MaxHealth = CombatConfig.PlayerBaseHP
+	Character.applyStats(player)
 	hum.Health = hum.MaxHealth
 	hum.BreakJointsOnDeath = false
 	Weapons.equip(player, char)

@@ -1,56 +1,150 @@
 --!strict
--- Validates RequestAttack and resolves melee hits on server positions (Security_Threat_Review:
--- server computes damage, per-weapon cooldown, reach + arc check with latency allowance).
+-- Player abilities for all four classes (GDD §10/§11). One shared framework: every weapon has a basic attack
+-- (free), a defensive move (right click) and a signature ability (E). The server validates every use
+-- (cooldowns shortened by Focus, stun, range, aim) and decides every hit; clients only draw effects.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Shared
 local CombatConfig = require(Shared.Config.Combat)
 local Damage = require(Shared.Logic.Damage)
+local Stats = require(Shared.Logic.Stats)
 local Net = require(Shared.Net.Net)
+local WeaponDefs = require(Shared.Content.Weapons)
 local Character = require(script.Parent.Character)
 local Creatures = require(script.Parent.Creatures)
+local PlayerData = require(script.Parent.PlayerData)
 local StatusEffects = require(script.Parent.StatusEffects)
 local Weapons = require(script.Parent.Weapons)
 
--- Accept swings slightly early: client and server clocks jitter by a frame or two.
-local COOLDOWN_TOLERANCE = 0.85
+type AbilityDef = WeaponDefs.AbilityDef
+type WeaponDef = WeaponDefs.WeaponDef
+type Agent = Creatures.Agent
+
+local COOLDOWN_TOLERANCE = 0.85 -- latency allowance on basic-attack spacing
+local HEAVY_HOLD = 0.6 -- seconds of hold that turn a combo swing into a heavy hit
+local BLOCK_ARC_DOT = 0.2 -- block covers roughly the front 155 degrees
+
+type PState = {
+	ready: { [string]: number }, -- slot -> os.clock() when usable
+	lastBasic: number,
+	combo: number,
+	blockSince: number?,
+	iframeUntil: number,
+	shieldHp: number,
+	shieldUntil: number,
+	mark: Agent?,
+	rallyUntil: number,
+	rallyAmount: number,
+}
 
 local Combat = {}
+local states: { [Player]: PState } = {}
 
-local swingState: { [Player]: { last: number, combo: number } } = {}
-
-local function validate(aimDir: any): boolean
-	return Net.isFiniteVector3(aimDir) and aimDir.Magnitude > 0.5 and aimDir.Magnitude < 1.5
+local function stateOf(player: Player): PState
+	local s = states[player]
+	if not s then
+		s = {
+			ready = {},
+			lastBasic = -math.huge,
+			combo = 0,
+			blockSince = nil,
+			iframeUntil = 0,
+			shieldHp = 0,
+			shieldUntil = 0,
+			mark = nil,
+			rallyUntil = 0,
+			rallyAmount = 0,
+		}
+		states[player] = s
+	end
+	return s
 end
 
-local function onAttack(player: Player, aimDir: Vector3)
-	local char, _, root = Character.getAlive(player)
-	if not char or not root or StatusEffects.isStunned(player) then
-		return
+local function derived(player: Player): Stats.Derived
+	local data = PlayerData.get(player)
+	local points = if data
+		then data.player.stats
+		else { HP = 0, Agility = 0, Focus = 0, Defense = 0, Power = 0 }
+	return Stats.derive(points, CombatConfig.PlayerBaseHP)
+end
+
+local function flat(v: Vector3): Vector3
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+-- Deals weapon damage to a creature. Returns damage applied.
+local function hitCreature(player: Player, a: Agent, raw: number, ability: AbilityDef, from: Vector3): number
+	local dmg = Damage.mitigate(raw, a.species.defense, CombatConfig.DefenseK)
+	local applied = Creatures.applyDamage(a, dmg, player)
+	if applied > 0 then
+		Character.markCombat(player)
+		Net.fireAll("CombatEvent", { t = "hit", target = a.model, amount = applied, big = raw >= 30 })
+		local st = ability.status
+		if st and a.state ~= "Dead" then
+			Creatures.applyStatus(a, st.kind, st.duration, st.magnitude, a.root.Position - from)
+		end
 	end
-	local weapon = Weapons.getEquipped(player)
+	return applied
+end
+
+-- Pushes the player's character with a short-lived LinearVelocity (dashes, rolls, lunges).
+local function dash(root: BasePart, dir: Vector3, speed: number, seconds: number)
+	local att = Instance.new("Attachment")
+	att.Parent = root
+	local lv = Instance.new("LinearVelocity")
+	lv.Attachment0 = att
+	lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+	lv.PrimaryTangentAxis = Vector3.xAxis
+	lv.SecondaryTangentAxis = Vector3.zAxis
+	lv.PlaneVelocity = Vector2.new(dir.X, dir.Z) * speed
+	lv.MaxForce = 1e6
+	lv.RelativeTo = Enum.ActuatorRelativeTo.World
+	lv.Parent = root
+	task.delay(seconds, function()
+		lv:Destroy()
+		att:Destroy()
+	end)
+end
+
+local function groundAt(pos: Vector3, ignore: { Instance }): Vector3
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = ignore
+	params.RespectCanCollide = true
+	local hit = Workspace:Raycast(pos + Vector3.new(0, 30, 0), Vector3.new(0, -80, 0), params)
+	return if hit then hit.Position else pos
+end
+
+-- Ability handlers -------------------------------------------------------------------------------------
+
+local function doCombo(
+	player: Player,
+	w: WeaponDef,
+	ab: AbilityDef,
+	root: BasePart,
+	aim: Vector3,
+	hold: number
+)
+	local s = stateOf(player)
 	local now = os.clock()
-	local st = swingState[player]
-	if not st then
-		st = { last = -math.huge, combo = 0 }
-		swingState[player] = st
-	end
-	if now - st.last < weapon.swingCooldown * COOLDOWN_TOLERANCE then
-		return
-	end
-	st.combo = if now - st.last <= weapon.comboWindow then st.combo % #weapon.comboMultipliers + 1 else 1
-	st.last = now
-	local mult = weapon.comboMultipliers[st.combo]
-
-	Net.fireAll("CombatEvent", { t = "swing", target = char, combo = st.combo })
-
+	local d = derived(player)
+	local heavy = hold >= HEAVY_HOLD and now - s.lastBasic >= HEAVY_HOLD -- a hold can't be faster than its hold
+	local mults = w.comboMultipliers or { 1 }
+	s.combo = if now - s.lastBasic <= (w.comboWindow or 1) then s.combo % #mults + 1 else 1
+	s.lastBasic = now
+	local mult = if heavy then (ab.amount or 2) else mults[s.combo]
+	Net.fireAll(
+		"CombatEvent",
+		{ t = "swing", target = root.Parent, combo = if heavy then 3 else s.combo, heavy = heavy }
+	)
 	local origin = root.Position
-	local reach = weapon.range + CombatConfig.ReachAllowanceStuds
+	local reach = ab.range + CombatConfig.ReachAllowanceStuds
 	local hits = {}
 	for _, a in Creatures.query(origin, reach) do
-		if Damage.inArc(origin, aimDir, a.root.Position, weapon.arcDegrees) then
+		if Damage.inArc(origin, aim, a.root.Position, w.arcDegrees or 110) then
 			table.insert(hits, { a = a, d = (a.root.Position - origin).Magnitude })
 		end
 	end
@@ -59,19 +153,284 @@ local function onAttack(player: Player, aimDir: Vector3)
 	end)
 	for i = 1, math.min(#hits, CombatConfig.MaxTargetsPerSwing) do
 		local a = hits[i].a
-		local dmg = Damage.mitigate(weapon.damage * mult, a.species.defense, CombatConfig.DefenseK)
-		local applied = Creatures.applyDamage(a, dmg, player)
-		if applied > 0 then
-			Character.markCombat(player)
-			Net.fireAll("CombatEvent", { t = "hit", target = a.model, amount = applied, combo = st.combo })
+		hitCreature(player, a, w.damage * mult * d.powerMult, ab, origin)
+		if heavy and a.state == "Windup" then
+			Creatures.applyStatus(a, "Stun", 0.6, 0, nil) -- heavy hits always interrupt
 		end
 	end
 end
 
+local function projectile(
+	player: Player,
+	w: WeaponDef,
+	ab: AbilityDef,
+	root: BasePart,
+	aim: Vector3,
+	scale: number,
+	kind: string
+)
+	local origin = root.Position + Vector3.new(0, 1.5, 0)
+	local d = derived(player)
+	local hits = Creatures.alongRay(origin, aim, ab.range, ab.radius or 2)
+	local target = hits[1]
+	local dist = if target then target.d else ab.range
+	local speed = ab.speed or 90
+	local travel = dist / speed
+	Net.fireAll(
+		"CombatEvent",
+		{ t = kind, target = root.Parent, from = origin, to = origin + aim * dist, duration = travel }
+	)
+	if target then
+		local a = target.a
+		task.delay(travel, function()
+			if a.state ~= "Dead" then
+				hitCreature(player, a, w.damage * ab.damage * scale * d.powerMult, ab, origin)
+			end
+		end)
+	end
+end
+
+local function doMark(player: Player, ab: AbilityDef, root: BasePart, aim: Vector3)
+	local hits = Creatures.alongRay(root.Position + Vector3.new(0, 1.5, 0), aim, ab.range, ab.radius or 3)
+	local s = stateOf(player)
+	local target = hits[1]
+	if target then
+		s.mark = target.a
+		Character.markCombat(player)
+		Net.fireClient("CombatEvent", player, { t = "mark", target = target.a.model })
+	end
+	Net.fireAll("CombatEvent", {
+		t = "markbolt",
+		target = root.Parent,
+		from = root.Position,
+		to = if target then target.a.root.Position else root.Position + aim * ab.range,
+	})
+end
+
+local function doBlink(ab: AbilityDef, char: Model, root: BasePart, aim: Vector3)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { char }
+	params.RespectCanCollide = true
+	local from = root.Position
+	local hit = Workspace:Raycast(from, aim * ab.range, params)
+	local dist = if hit then math.max(0, hit.Distance - 2.5) else ab.range
+	local to = from + aim * dist
+	local ground = groundAt(to, { char })
+	to = Vector3.new(to.X, math.max(to.Y, ground.Y + 3), to.Z)
+	root.CFrame = CFrame.lookAt(to, to + aim)
+	Net.fireAll("CombatEvent", { t = "blink", target = char, from = from, to = to })
+end
+
+local function doBurst(
+	player: Player,
+	w: WeaponDef,
+	ab: AbilityDef,
+	char: Model,
+	root: BasePart,
+	point: Vector3
+)
+	local d = derived(player)
+	local center = groundAt(point, { char })
+	local delay = ab.duration or 0.9
+	Net.fireAll(
+		"CombatEvent",
+		{ t = "burst", target = char, pos = center, radius = ab.radius, duration = delay }
+	)
+	task.delay(delay, function()
+		for _, a in Creatures.query(center, ab.radius or 8) do
+			hitCreature(player, a, w.damage * ab.damage * d.powerMult, ab, center)
+		end
+	end)
+end
+
+local function doPierce(player: Player, w: WeaponDef, ab: AbilityDef, root: BasePart, aim: Vector3)
+	local origin = root.Position + Vector3.new(0, 1.5, 0)
+	local d = derived(player)
+	for _, h in Creatures.alongRay(origin, aim, ab.range, ab.radius or 3) do
+		hitCreature(player, h.a, w.damage * ab.damage * d.powerMult, ab, origin)
+	end
+	Net.fireAll(
+		"CombatEvent",
+		{ t = "pierce", target = root.Parent, from = origin, to = origin + aim * ab.range }
+	)
+end
+
+local function doLunge(player: Player, w: WeaponDef, ab: AbilityDef, root: BasePart, aim: Vector3)
+	local d = derived(player)
+	local speed = ab.speed or 70
+	local seconds = ab.range / speed
+	dash(root, aim, speed, seconds)
+	Net.fireAll("CombatEvent", { t = "lunge", target = root.Parent, duration = seconds })
+	task.delay(seconds, function()
+		local origin = root.Position
+		Net.fireAll("CombatEvent", { t = "swing", target = root.Parent, combo = 3, heavy = true })
+		for _, a in Creatures.query(origin, ab.radius or 8) do
+			if Damage.inArc(origin, aim, a.root.Position, 160) then
+				hitCreature(player, a, w.damage * ab.damage * d.powerMult, ab, origin)
+			end
+		end
+	end)
+end
+
+-- Remote handler ---------------------------------------------------------------------------------------
+
+local SLOTS = { basic = true, defense = true, signature = true, release = true }
+
+local function validate(slot: any, aim: any, extra: any): boolean
+	if type(slot) ~= "string" or not SLOTS[slot] then
+		return false
+	end
+	if not (Net.isFiniteVector3(aim) and aim.Magnitude > 0.5 and aim.Magnitude < 1.5) then
+		return false
+	end
+	return extra == nil
+		or (type(extra) == "number" and extra == extra and extra >= 0 and extra < 10)
+		or Net.isFiniteVector3(extra)
+end
+
+local function onUse(player: Player, slot: string, aimRaw: Vector3, extra: any)
+	local char, _, root = Character.getAlive(player)
+	if not char or not root then
+		return
+	end
+	local s = stateOf(player)
+	if slot == "release" then -- block released
+		s.blockSince = nil
+		char:SetAttribute("Blocking", false)
+		return
+	end
+	if StatusEffects.isStunned(player) or (s.blockSince and slot ~= "defense") then
+		return
+	end
+	local aim = flat(aimRaw)
+	if aim.Magnitude < 0.1 then
+		return
+	end
+	aim = aim.Unit
+	local w = Weapons.getEquipped(player)
+	local ab: AbilityDef = (w :: any)[slot]
+	local now = os.clock()
+	local d = derived(player)
+	local cd = if slot == "basic"
+		then ab.cooldown / d.speedMult * COOLDOWN_TOLERANCE
+		else ab.cooldown * d.cdrMult
+	if now < (s.ready[slot] or 0) then
+		return
+	end
+	s.ready[slot] = now + cd
+	if slot ~= "basic" then
+		Net.fireClient("CombatEvent", player, { t = "cooldown", slot = slot, duration = cd })
+	end
+	local kind = ab.kind
+	local hold = if type(extra) == "number" then extra else 0
+	if kind == "Combo" then
+		doCombo(player, w, ab, root, aim, hold)
+	elseif kind == "Bolt" then
+		projectile(player, w, ab, root, aim, 1, "bolt")
+	elseif kind == "Arrow" then
+		-- draw time can't exceed the real time since the last arrow (no instant full-draw spam)
+		local draw = math.clamp(math.min(hold, now - s.lastBasic), 0, ab.duration or 1)
+		s.lastBasic = now
+		projectile(player, w, ab, root, aim, 0.35 + 0.65 * draw / (ab.duration or 1), "arrow")
+	elseif kind == "Mark" then
+		doMark(player, ab, root, aim)
+	elseif kind == "Block" then
+		s.blockSince = now
+		char:SetAttribute("Blocking", true)
+	elseif kind == "Blink" then
+		doBlink(ab, char, root, aim)
+	elseif kind == "Roll" then
+		s.iframeUntil = now + (ab.duration or 0.35)
+		dash(root, aim, ab.speed or 55, ab.range / (ab.speed or 55))
+		Net.fireAll("CombatEvent", { t = "roll", target = char, duration = ab.duration })
+	elseif kind == "Ward" then
+		s.shieldHp = (ab.amount or 30) * d.powerMult
+		s.shieldUntil = now + (ab.duration or 8)
+		char:SetAttribute("Shield", s.shieldHp)
+		Net.fireAll("CombatEvent", { t = "ward", target = char, duration = ab.duration })
+	elseif kind == "Lunge" then
+		doLunge(player, w, ab, root, aim)
+	elseif kind == "Burst" then
+		local point = if typeof(extra) == "Vector3" then extra else root.Position + aim * 20
+		if (flat(point - root.Position)).Magnitude > ab.range + 4 then
+			point = root.Position + aim * ab.range
+		end
+		doBurst(player, w, ab, char, root, point)
+	elseif kind == "Pierce" then
+		doPierce(player, w, ab, root, aim)
+	elseif kind == "Rally" then
+		s.rallyUntil = now + (ab.duration or 6)
+		s.rallyAmount = (ab.amount or 0.25) * d.powerMult
+		Net.fireAll("CombatEvent", { t = "rally", target = char, duration = ab.duration })
+	end
+end
+
+-- Incoming damage: i-frames, Bone Ward shield, Block, then Defense.
+local function incoming(player: Player, amount: number, source: Instance?): number
+	local s = states[player]
+	local now = os.clock()
+	if s then
+		if now < s.iframeUntil then
+			return 0
+		end
+		if s.shieldHp > 0 and now < s.shieldUntil then
+			local absorbed = math.min(s.shieldHp, amount)
+			s.shieldHp -= absorbed
+			amount -= absorbed
+			local char = player.Character
+			if char then
+				char:SetAttribute("Shield", s.shieldHp)
+			end
+			if amount <= 0 then
+				return 0
+			end
+		end
+		local since = s.blockSince
+		local _, _, root = Character.getAlive(player)
+		local srcModel = if source and source:IsA("Model") then source else nil
+		local srcRoot = srcModel and srcModel.PrimaryPart
+		if since and root and srcRoot then
+			local w = Weapons.getEquipped(player)
+			local to = flat(srcRoot.Position - root.Position)
+			if to.Magnitude < 0.1 or to.Unit:Dot(root.CFrame.LookVector) > BLOCK_ARC_DOT then
+				if now - since <= (w.defense.amount or 0.25) then
+					local a = Creatures.fromModel(srcModel)
+					if a then
+						Creatures.applyStatus(a, "Stun", 1.2, 0, nil) -- perfect block staggers the attacker
+					end
+					Net.fireAll("CombatEvent", { t = "parry", target = player.Character })
+					return 0
+				end
+				amount *= 1 - (w.defense.radius or 0.8)
+			end
+		end
+	end
+	local defense = derived(player).defense
+	return amount * CombatConfig.DefenseK / (CombatConfig.DefenseK + defense)
+end
+
+-- For the Summoner's companions.
+function Combat.getMark(player: Player): Agent?
+	local s = states[player]
+	local m = s and s.mark
+	if m and m.state == "Dead" then
+		s.mark = nil
+		return nil
+	end
+	return m
+end
+
+function Combat.rallyBonus(player: Player): number
+	local s = states[player]
+	return if s and os.clock() < s.rallyUntil then s.rallyAmount else 0
+end
+
 function Combat.init()
-	Net.on("RequestAttack", validate, onAttack)
+	Net.on("UseAbility", validate, onUse)
+	Character.addDamageHook(incoming)
 	Players.PlayerRemoving:Connect(function(player)
-		swingState[player] = nil
+		states[player] = nil
 	end)
 end
 
