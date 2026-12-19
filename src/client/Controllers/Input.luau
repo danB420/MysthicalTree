@@ -7,7 +7,7 @@ local Players = game:GetService("Players")
 
 local Signal = require(game:GetService("ReplicatedStorage").Shared.Util.Signal)
 
-export type Verb = "Attack" | "Defense" | "Signature" | "Inventory" | "Stats"
+export type Verb = "Attack" | "Defense" | "Signature" | "Inventory" | "Stats" | "Interact"
 
 local BINDINGS: { [Verb]: { Enum.KeyCode } } = {
 	Attack = { Enum.KeyCode.MouseLeftButton, Enum.KeyCode.ButtonR2 },
@@ -15,6 +15,7 @@ local BINDINGS: { [Verb]: { Enum.KeyCode } } = {
 	Signature = { Enum.KeyCode.E, Enum.KeyCode.ButtonY },
 	Inventory = { Enum.KeyCode.B, Enum.KeyCode.DPadUp },
 	Stats = { Enum.KeyCode.C, Enum.KeyCode.DPadDown },
+	Interact = { Enum.KeyCode.F, Enum.KeyCode.ButtonX },
 }
 
 local Input = {}

@@ -42,9 +42,9 @@ local function make(i: number): Wisp
 	p.Name = "SpiritWisp"
 	p.Shape = Enum.PartType.Ball
 	p.Size = Vector3.new(1.3, 1.3, 1.3)
-	p.Material = Enum.Material.Neon
+	p.Material = Enum.Material.SmoothPlastic -- Neon blooms white at night (dan: subtle glow)
 	p.Color = COLOR
-	p.Transparency = 0.15
+	p.Transparency = 0.2
 	p.Anchored = true
 	p.CanCollide = false
 	p.CanQuery = false
@@ -53,7 +53,7 @@ local function make(i: number): Wisp
 	local light = Instance.new("PointLight")
 	light.Color = COLOR
 	light.Range = 8
-	light.Brightness = 0.7
+	light.Brightness = 0.5
 	light.Parent = p
 	p:SetAttribute("PLACEHOLDER", true)
 	p.Parent = folder

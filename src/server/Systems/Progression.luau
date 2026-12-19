@@ -127,6 +127,10 @@ local function devCommand(player: Player, cmd: string, arg: any)
 			data.player.stats[n] = 0
 		end
 		Character.applyStats(player)
+	elseif cmd == "finishHatch" then
+		for _, slot in data.hatchery.slots do
+			slot.progress = slot.required -- Seeds' tick marks it done within a second
+		end
 	end
 	Sync.push(player)
 end

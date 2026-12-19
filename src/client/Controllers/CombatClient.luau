@@ -92,7 +92,7 @@ local function damageNumber(model: Instance, amount: number, big: boolean, hurts
 	label.Size = UDim2.fromScale(1, 1)
 	label.Font = Enum.Font.GothamBold
 	label.TextScaled = true
-	label.Text = tostring(amount)
+	label.Text = tostring(math.max(1, math.round(amount)))
 	label.TextColor3 = if hurtsMe
 		then Color3.fromRGB(255, 90, 90)
 		elseif big then Color3.fromRGB(255, 220, 120)

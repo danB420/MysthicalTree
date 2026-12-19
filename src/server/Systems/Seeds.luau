@@ -355,19 +355,12 @@ local function station(name: string, pos: Vector3, color: Color3, prompt: string
 	p:SetAttribute("PLACEHOLDER", true)
 	local glow = Instance.new("PointLight")
 	glow.Color = color
-	glow.Range = 16
-	glow.Brightness = 1
+	glow.Range = 14
+	glow.Brightness = 0.4 -- subtle: Rock under a close light washes out
 	glow.Parent = p
-	local pp = Instance.new("ProximityPrompt")
-	pp.ActionText = prompt
-	pp.ObjectText = name
-	pp.MaxActivationDistance = 14
-	pp.RequiresLineOfSight = false
-	pp.Parent = p
-	pp.Triggered:Connect(function(player)
-		Sync.push(player)
-		event(player, { t = "open", panel = panel })
-	end)
+	-- Opened by the client's interact hint (Menus.luau); every action is reach-checked here.
+	p:SetAttribute("Panel", panel)
+	p:SetAttribute("Prompt", prompt)
 	local label = Instance.new("BillboardGui")
 	label.Size = UDim2.fromOffset(160, 30)
 	label.StudsOffsetWorldSpace = Vector3.new(0, 5, 0)

@@ -198,6 +198,9 @@ local function renderStats(snap: any)
 		button(r, "Reset stats", function()
 			Net.fire("DevCommand", "resetStats")
 		end, Color3.fromRGB(90, 80, 130))
+		button(r, "Finish hatches", function()
+			Net.fire("DevCommand", "finishHatch")
+		end, Color3.fromRGB(90, 80, 130))
 		local r2 = row(panelBody, 40)
 		local list2 = list:Clone()
 		list2.Parent = r2
@@ -556,12 +559,14 @@ local function buildHud()
 	local pad = Instance.new("UIPadding")
 	pad.PaddingLeft = UDim.new(0, 10)
 	pad.Parent = seedsBar
+	sl.SortOrder = Enum.SortOrder.LayoutOrder
 	local t = label(seedsBar, "Seeds", 13, DIM, true)
 	t.Size = UDim2.fromOffset(46, 36)
 	for i = 1, 4 do
 		local s = Instance.new("Frame")
 		s.Size = UDim2.fromOffset(36, 36)
 		s.BackgroundColor3 = PANEL
+		s.LayoutOrder = i
 		corner(s, 18)
 		local l = label(s, "", 14, TEXT, true)
 		l.Size = UDim2.fromScale(1, 1)
@@ -617,7 +622,8 @@ local function spawnDrop(ev: any)
 	p.Name = "SoulSeed"
 	p.Shape = Enum.PartType.Ball
 	p.Size = Vector3.new(1.6, 1.6, 1.6)
-	p.Material = Enum.Material.Neon
+	p.Material = Enum.Material.SmoothPlastic -- Neon blooms white at night
+	p.Transparency = 0.15
 	p.Color = Color3.fromRGB(120, 255, 170)
 	p.Anchored = true
 	p.CanCollide = false
@@ -626,19 +632,11 @@ local function spawnDrop(ev: any)
 	p.CFrame = CFrame.new(ev.pos + Vector3.new(0, 1, 0))
 	local light = Instance.new("PointLight")
 	light.Color = p.Color
-	light.Range = 10
-	light.Brightness = 1.2
+	light.Range = 8
+	light.Brightness = 0.6
 	light.Parent = p
-	local prompt = Instance.new("ProximityPrompt")
-	prompt.ActionText = "Claim"
-	prompt.ObjectText = `{ev.name or "Soul"} Seed`
-	prompt.MaxActivationDistance = 12
-	prompt.HoldDuration = 0
-	prompt.Parent = p
 	local id: string = ev.id
-	prompt.Triggered:Connect(function()
-		Net.fire("ClaimSeed", id)
-	end)
+	p:SetAttribute("Label", `{ev.name or "Soul"} Seed`)
 	p.Parent = workspace
 	drops[id] = p
 	TweenService:Create(p, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {
@@ -669,6 +667,91 @@ local function autoClaim()
 	for id, p in drops do
 		if (p.Position - root.Position).Magnitude <= AUTO_CLAIM then
 			Net.fire("ClaimSeed", id)
+		end
+	end
+end
+
+-- Interact hint: one "[F] ..." button for the nearest station or seed. Built here instead of
+-- ProximityPrompts, which never show in this place (playtest 2026-12-19).
+
+local STATION_REACH = 14
+local SEED_REACH = 12
+local hint: TextButton
+local hintAction: (() -> ())? = nil
+local openStation: string? = nil
+
+local function nearestInteract(): (string?, (() -> ())?)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not root then
+		return nil, nil
+	end
+	local bestText, bestFn, bestD = nil, nil, math.huge
+	for id, p in drops do
+		local d = (p.Position - root.Position).Magnitude
+		if d <= SEED_REACH and d < bestD then
+			bestText, bestD = `Claim {p:GetAttribute("Label")}`, d
+			bestFn = function()
+				Net.fire("ClaimSeed", id)
+			end
+		end
+	end
+	local world = workspace:FindFirstChild("World")
+	local hub = world and world:FindFirstChild("HomeTreeHub")
+	local folder = hub and hub:FindFirstChild("HomeStations")
+	if folder then
+		for _, st in folder:GetChildren() do
+			local panelName = st:GetAttribute("Panel")
+			if st:IsA("BasePart") and type(panelName) == "string" then
+				local d = (st.Position - root.Position).Magnitude
+				if d <= STATION_REACH and d < bestD then
+					bestText, bestD = `Open {st.Name}`, d
+					local stationName = st.Name
+					bestFn = function()
+						openStation = stationName
+						openPanel = panelName
+						Menus.refresh()
+					end
+				end
+			end
+		end
+	end
+	return bestText, bestFn
+end
+
+local function buildHint()
+	hint = Instance.new("TextButton")
+	hint.AnchorPoint = Vector2.new(0.5, 1)
+	hint.Position = UDim2.new(0.5, 0, 1, -156)
+	hint.Size = UDim2.fromOffset(240, 36)
+	hint.BackgroundColor3 = BG
+	hint.BackgroundTransparency = 0.2
+	hint.Font = Enum.Font.GothamBold
+	hint.TextSize = 16
+	hint.TextColor3 = TEXT
+	hint.Visible = false
+	corner(hint, 10)
+	hint.Parent = gui
+	hint.Activated:Connect(function()
+		if hintAction then
+			hintAction()
+		end
+	end)
+end
+
+local function updateHint()
+	local text, fn = nearestInteract()
+	hintAction = fn
+	hint.Visible = text ~= nil and openPanel == nil
+	if text then
+		hint.Text = if UserInputService.TouchEnabled then text else `[F]  {text}`
+	end
+	if openPanel == "vault" or openPanel == "hatchery" then
+		-- walked away from the station: close it
+		local stillNear = text == `Open {openStation}`
+		if not stillNear then
+			openPanel = nil
+			Menus.refresh()
 		end
 	end
 end
@@ -791,6 +874,7 @@ function Menus.start()
 	buildHud()
 	buildPanel()
 	buildClassPicker()
+	buildHint()
 	State.Changed:Connect(function(snap)
 		updateHud(snap)
 		if openPanel then
@@ -802,11 +886,14 @@ function Menus.start()
 			toggle("inventory")
 		elseif verb == "Stats" then
 			toggle("stats")
+		elseif verb == "Interact" and hintAction and openPanel == nil then
+			hintAction()
 		end
 	end)
 	Net.listen("SeedEvent", onSeedEvent)
 	RunService.Heartbeat:Connect(function()
 		autoClaim()
+		updateHint()
 		local now = os.clock()
 		for slot, s in abilitySlots do
 			local cd = CombatClient.Cooldown[slot]
