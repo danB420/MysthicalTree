@@ -29,6 +29,21 @@ local function attach(inst: Instance)
 	end
 end
 
+-- With StreamingEnabled a creature is tagged before its parts arrive (and parts can stream out again),
+-- so models that are not (or no longer) fully present are retried here.
+local function sweep()
+	for model, e in entries do
+		if not model.Parent or not e.body.Parent or not e.root.Parent then
+			entries[model] = nil
+		end
+	end
+	for _, inst in CollectionService:GetTagged(TAG) do
+		if inst:IsA("Model") and not entries[inst] then
+			attach(inst)
+		end
+	end
+end
+
 local function detach(inst: Instance)
 	if inst:IsA("Model") then
 		entries[inst] = nil
@@ -86,6 +101,12 @@ function CreatureAnimator.start()
 		task.defer(attach, inst)
 	end)
 	CollectionService:GetInstanceRemovedSignal(TAG):Connect(detach)
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			sweep()
+		end
+	end)
 	RunService.PreSimulation:Connect(function()
 		local cam = Workspace.CurrentCamera
 		local eye = cam and cam.CFrame.Position or Vector3.zero
